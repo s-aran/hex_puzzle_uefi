@@ -1,6 +1,6 @@
-// #![no_std]
+#![no_std]
 
-#[derive(Copy, PartialEq, Eq, Clone)]
+#[derive(Copy, PartialEq, Eq, Debug, Clone)]
 pub struct Piece {
     value: u8,
 }
@@ -49,13 +49,13 @@ pub struct PieceManager {
 
 impl PieceManager {
     pub fn new() -> Self {
-        const total: u8 = FIELD_WIDTH * FIELD_HEIGHT;
+        const TOTAL: u8 = FIELD_WIDTH * FIELD_HEIGHT;
 
-        let mut pieces = [None; total as usize];
-        for i in 0..(total - 1) {
+        let mut pieces = [None; TOTAL as usize];
+        for i in 0..(TOTAL - 1) {
             pieces[i as usize] = Some(Piece::new(i as u8));
         }
-        pieces[(total - 1) as usize] = None;
+        pieces[(TOTAL - 1) as usize] = None;
 
         Self { pieces }
     }
@@ -89,9 +89,6 @@ impl PieceManager {
     }
 
     fn swap_piece(&mut self, from: &Position, to: &Position) {
-        println!("from: {:?}", &from);
-        println!("to  : {:?}", &to);
-
         let tmp = self.pieces[to.index() as usize];
 
         self.pieces[to.index() as usize] = self.pieces[from.index() as usize];
@@ -100,10 +97,10 @@ impl PieceManager {
 
     #[inline(always)]
     fn add_with_overflowing(lhs: u8, rhs: i16, max: u8) -> (u8, bool) {
-        const min: u8 = 0;
+        const MIN: u8 = 0;
         let added = (lhs as i16) + rhs;
-        let overflowed = added > (max as i16) || added < (min as i16);
-        (added.clamp(min as i16, max as i16) as u8, overflowed)
+        let overflowed = added > (max as i16) || added < (MIN as i16);
+        (added.clamp(MIN as i16, max as i16) as u8, overflowed)
     }
 
     fn to(&mut self, x: i8, y: i8) -> bool {
@@ -115,16 +112,12 @@ impl PieceManager {
             Self::add_with_overflowing(none_pos.y(), y as i16, FIELD_HEIGHT);
 
         if overflowed_width || overflowed_height {
-            println!("overflowed width: {}", overflowed_width);
-            println!("overflowed height: {}", overflowed_height);
-
             return false;
         }
 
         let to = Self::make_pos_from_pos(added_width, added_height);
 
         // if !self.is_movable(&to) {
-        //     println!("is_movable({:?}): {}", &to, self.is_movable(&to));
         //     return false;
         // }
 
@@ -180,7 +173,7 @@ mod tests {
 
     #[test]
     fn test_transform() {
-        let mut manager = PieceManager::new();
+        let manager = PieceManager::new();
 
         assert!(manager.pieces.len() > 0);
         assert_eq!((FIELD_WIDTH * FIELD_HEIGHT) as usize, manager.pieces.len());
@@ -378,6 +371,31 @@ mod tests {
             let actual = manager.get_piece_by_pos(x, y);
             assert!(actual.is_some());
             assert_eq!(14, actual.unwrap().value);
+        }
+
+        {
+            let expected = [
+                [Some(1), Some(2), Some(3), Some(4)],
+                [Some(5), Some(6), Some(7), Some(8)],
+                [Some(9), Some(10), Some(15), Some(11)],
+                [Some(12), Some(13), Some(14), None],
+            ];
+            let actual = manager.transform();
+
+            assert_eq!(FIELD_HEIGHT as usize, actual.len());
+            for i in 0..FIELD_HEIGHT {
+                for j in 0..FIELD_WIDTH {
+                    let e = expected[i][j];
+                    let a = actual
+                }
+            }
+
+            for (i, row) in actual.iter().enumerate() {
+                assert_eq!(FIELD_WIDTH as usize, row.len());
+                for (j, cell) in row.iter().enumerate() {
+                    assert_eq!(Some(Piece::new(cell, expected[i][j])));
+                }
+            }
         }
     }
 }
