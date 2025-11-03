@@ -142,12 +142,12 @@ impl PieceManager {
         self.to(1, 0)
     }
 
-    pub fn transform(&self) -> [[Option<&Piece>; FIELD_WIDTH as usize]; FIELD_HEIGHT as usize] {
-        let mut result: [[Option<&Piece>; FIELD_WIDTH as usize]; FIELD_HEIGHT as usize] =
-            [[None; FIELD_WIDTH as usize]; FIELD_HEIGHT as usize];
+    pub fn transform(&self) -> [[Option<&Piece>; FIELD_HEIGHT as usize]; FIELD_WIDTH as usize] {
+        let mut result: [[Option<&Piece>; FIELD_HEIGHT as usize]; FIELD_WIDTH as usize] =
+            [[None; FIELD_HEIGHT as usize]; FIELD_WIDTH as usize];
 
-        for x in 0..FIELD_WIDTH {
-            for y in 0..FIELD_HEIGHT {
+        for y in 0..FIELD_HEIGHT {
+            for x in 0..FIELD_WIDTH {
                 let i = (y * FIELD_HEIGHT) as usize + x as usize;
                 result[x as usize][y as usize] = self.pieces[i].as_ref();
             }
@@ -375,27 +375,33 @@ mod tests {
 
         {
             let expected = [
-                [Some(1), Some(2), Some(3), Some(4)],
-                [Some(5), Some(6), Some(7), Some(8)],
-                [Some(9), Some(10), Some(15), Some(11)],
-                [Some(12), Some(13), Some(14), None],
+                [Some(0), Some(1), Some(2), Some(3)],
+                [Some(4), Some(5), Some(6), Some(7)],
+                [Some(8), Some(9), Some(14), Some(10)],
+                [Some(11), Some(12), Some(13), None],
             ];
             let actual = manager.transform();
 
             assert_eq!(FIELD_HEIGHT as usize, actual.len());
             for i in 0..FIELD_HEIGHT {
                 for j in 0..FIELD_WIDTH {
-                    let e = expected[i][j];
-                    let a = actual
+                    let e = expected[i as usize][j as usize];
+                    let a = actual[i as usize][j as usize];
+                    assert_eq!(e.is_some(), a.is_some());
                 }
             }
 
-            for (i, row) in actual.iter().enumerate() {
-                assert_eq!(FIELD_WIDTH as usize, row.len());
-                for (j, cell) in row.iter().enumerate() {
-                    assert_eq!(Some(Piece::new(cell, expected[i][j])));
+            for i in 0..(FIELD_HEIGHT - 1) {
+                for j in 0..(FIELD_WIDTH - 1) {
+                    let e = expected[i as usize][j as usize];
+                    let a = actual[i as usize][j as usize];
+                    assert_eq!(e.unwrap(), a.unwrap().value);
                 }
             }
+
+            let e = expected[FIELD_WIDTH as usize - 1][FIELD_HEIGHT as usize - 1];
+            let a = actual[FIELD_WIDTH as usize - 1][FIELD_HEIGHT as usize - 1];
+            assert_eq!(e.is_none(), a.is_none());
         }
     }
 }
