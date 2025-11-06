@@ -1,4 +1,4 @@
-#![no_std]
+// #![no_std]
 
 #[derive(Copy, PartialEq, Eq, Debug, Clone)]
 pub struct Piece {
@@ -142,14 +142,14 @@ impl PieceManager {
         self.to(1, 0)
     }
 
-    pub fn transform(&self) -> [[Option<&Piece>; FIELD_HEIGHT as usize]; FIELD_WIDTH as usize] {
-        let mut result: [[Option<&Piece>; FIELD_HEIGHT as usize]; FIELD_WIDTH as usize] =
-            [[None; FIELD_HEIGHT as usize]; FIELD_WIDTH as usize];
+    pub fn transform(&self) -> [[Option<&Piece>; FIELD_WIDTH as usize]; FIELD_HEIGHT as usize] {
+        let mut result: [[Option<&Piece>; FIELD_WIDTH as usize]; FIELD_HEIGHT as usize] =
+            [[None; FIELD_WIDTH as usize]; FIELD_HEIGHT as usize];
 
         for y in 0..FIELD_HEIGHT {
             for x in 0..FIELD_WIDTH {
                 let i = (y * FIELD_HEIGHT) as usize + x as usize;
-                result[x as usize][y as usize] = self.pieces[i].as_ref();
+                result[y as usize][x as usize] = self.pieces[i].as_ref();
             }
         }
 
@@ -182,14 +182,20 @@ mod tests {
             assert_eq!(i, manager.pieces[i as usize].unwrap().value());
         }
 
-        let transformed = manager.transform();
-
         assert!(manager.pieces[(FIELD_WIDTH * FIELD_HEIGHT) as usize - 1].is_none());
+
+        let transformed = manager.transform();
 
         assert!(transformed.len() > 0);
         assert_eq!(FIELD_HEIGHT as usize, transformed.len());
         for y in 0..FIELD_HEIGHT {
             assert_eq!(FIELD_WIDTH as usize, transformed[y as usize].len());
+            for x in 0..FIELD_WIDTH {
+                let i = FIELD_HEIGHT * y + x;
+                let e = manager.pieces[i as usize];
+                let a = transformed[x as usize][y as usize];
+                assert_eq!(e.is_some(), a.is_some());
+            }
         }
     }
 
@@ -377,17 +383,18 @@ mod tests {
             let expected = [
                 [Some(0), Some(1), Some(2), Some(3)],
                 [Some(4), Some(5), Some(6), Some(7)],
-                [Some(8), Some(9), Some(14), Some(10)],
-                [Some(11), Some(12), Some(13), None],
+                [Some(8), Some(9), Some(11), Some(14)],
+                [Some(12), Some(13), Some(10), None],
             ];
             let actual = manager.transform();
 
             assert_eq!(FIELD_HEIGHT as usize, actual.len());
-            for i in 0..FIELD_HEIGHT {
-                for j in 0..FIELD_WIDTH {
-                    let e = expected[i as usize][j as usize];
-                    let a = actual[i as usize][j as usize];
+            for y in 0..FIELD_HEIGHT {
+                for x in 0..FIELD_WIDTH {
+                    let e = expected[x as usize][y as usize];
+                    let a = actual[x as usize][y as usize];
                     assert_eq!(e.is_some(), a.is_some());
+                    println!("{},{}: {:?} vs {},{}: {:?}", x, y, a, x, y, e);
                 }
             }
 
