@@ -1,4 +1,4 @@
-// #![no_std]
+#![no_std]
 
 #[derive(Copy, PartialEq, Eq, Debug, Clone)]
 pub struct Piece {
@@ -394,7 +394,6 @@ mod tests {
                     let e = expected[x as usize][y as usize];
                     let a = actual[x as usize][y as usize];
                     assert_eq!(e.is_some(), a.is_some());
-                    println!("{},{}: {:?} vs {},{}: {:?}", x, y, a, x, y, e);
                 }
             }
 
