@@ -1,15 +1,387 @@
 #![no_std]
 #![no_main]
 
+use core::{mem, slice};
+use rgb::RGB8;
+use rgb::alt::BGR8;
+use uefi::boot;
+use uefi::boot::ScopedProtocol;
 use uefi::prelude::*;
+use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
+
+// ピースに表示する文字の画像 (8bppグレースケール)
+static DIGITS_BMP8: &[u8] = include_bytes!("../../assets/pieces.bmp");
+
+pub(crate) struct Brush {
+    color: RGB8,
+}
+
+impl Brush {
+    pub fn new(color: RGB8) -> Self {
+        Self { color }
+    }
+}
+
+impl Default for Brush {
+    fn default() -> Self {
+        Self::new(RGB8::new(0, 0, 0))
+    }
+}
+
+pub(crate) struct FrameCtx {
+    fb: &'static mut [u8],
+    stride: usize,
+    bgr_order: bool,
+
+    current_brush: Brush,
+    current_coordinate: (usize, usize),
+}
+
+impl FrameCtx {
+    pub fn new_from_gop(gop: &mut ScopedProtocol<GraphicsOutput>) -> Self {
+        let info = gop.current_mode_info();
+        let stride = info.stride() as usize;
+        let bgr_order = matches!(info.pixel_format(), PixelFormat::Bgr);
+        let fb = unsafe {
+            slice::from_raw_parts_mut(gop.frame_buffer().as_mut_ptr(), gop.frame_buffer().size())
+        };
+
+        Self {
+            fb,
+            stride,
+            bgr_order,
+            current_brush: Brush::default(),
+            current_coordinate: (0, 0),
+        }
+    }
+
+    #[inline]
+    pub fn set_pixel(&mut self, x: usize, y: usize) {
+        let base = y * self.stride;
+
+        // GOPは4bytes/px
+        let off = (base + x) * 4;
+
+        let (r, g, b) = (
+            self.current_brush.color.r,
+            self.current_brush.color.g,
+            self.current_brush.color.b,
+        );
+
+        let (c0, c1, c2) = if self.bgr_order { (b, g, r) } else { (r, g, b) };
+        self.fb[off + 0] = c0;
+        self.fb[off + 1] = c1;
+        self.fb[off + 2] = c2;
+        self.fb[off + 3] = 0; // 予約。常に0
+    }
+
+    pub fn select_brush(&mut self, brush: Brush) -> Brush {
+        mem::replace(&mut self.current_brush, brush)
+    }
+
+    pub fn move_to(&mut self, x: usize, y: usize) -> (usize, usize) {
+        mem::replace(&mut self.current_coordinate, (x, y))
+    }
+
+    pub fn draw_rectangle(&mut self, width: usize, height: usize) {
+        let x1 = self.current_coordinate.0;
+        let y1 = self.current_coordinate.1;
+        let x2 = x1 + width;
+        let y2 = y1 + height;
+
+        for y in y1..y2 {
+            for x in x1..x2 {
+                self.set_pixel(x, y);
+            }
+        }
+    }
+}
 
 #[entry]
 fn main() -> Status {
-    uefi::helpers::init().unwrap();
+    // （任意）panic表示やロガー等を使うなら helpers::init() を最初に
+    // ※ featuresに "panic_handler"/"logger" などを入れている場合に有効
+    let _ = uefi::helpers::init();
 
-    uefi::println!("Hello, UEFI!");
+    // GraphicsOutput を開く（推奨の新API）
+    let handle = match boot::get_handle_for_protocol::<GraphicsOutput>() {
+        Ok(h) => h,
+        Err(e) => return e.status(),
+    };
+    let mut gop = match boot::open_protocol_exclusive::<GraphicsOutput>(handle) {
+        Ok(p) => p, // ScopedProtocol<GraphicsOutput>
+        Err(e) => return e.status(),
+    };
 
-    
+    // 画面情報
+    let info = gop.current_mode_info();
+    let (screen_width, screen_height) = info.resolution();
+    let stride = info.stride() as usize;
+    let bgr_order = matches!(info.pixel_format(), PixelFormat::Bgr);
+
+    // タイル領域（例）
+    let tile_x = 0usize;
+    let tile_y = 0usize;
+    let tile_w = 196usize;
+    let tile_h = 196usize;
+
+    let mut ctx = FrameCtx::new_from_gop(&mut gop);
+    let brush = Brush::new(RGB8::new(42, 53, 53));
+    let _ = ctx.select_brush(brush);
+    ctx.draw_rectangle(screen_width, screen_height);
+
+    let brush = Brush::new(RGB8::new(162, 204, 204));
+    let _ = ctx.select_brush(brush);
+    let _ = ctx.move_to(tile_x, tile_y);
+    ctx.draw_rectangle(tile_w, tile_h);
+
+    // タイル塗り
+    // fill_rect(
+    //     &mut fb, stride, bgr_order, tile_x, tile_y, tile_w, tile_h, 162, 204, 204,
+    // );
+
+    // スプライト読み込み（8bppグレーBMP）
+    let bmp = parse_bmp8(DIGITS_BMP8).expect("bmp8 parse failed");
+
+    // 例：数字「12」を取り出す（1..=16）
+    let (sx, sy, sw_cell, sh_cell) = sprite_cell_4x4(bmp.w, bmp.h, 12);
+
+    // 196x196 のタイル中央に 193x193 のセルを置くので 1～2px 余る → 中央寄せ
+    let gx = tile_x + (tile_w - sw_cell) / 2;
+    let gy = tile_y + (tile_h - sh_cell) / 2;
+
+    // 合成（黒背景・白文字素材なら invert_gray=false）
+    blit_glyph_bmp8_gray_as_alpha_region_noclip(
+        &mut ctx.fb, stride, bgr_order, gx, gy, bmp, sx, sy, sw_cell, sh_cell, 255, 255,
+        255, // 前景色（文字色）
+        8, 255,   // αしきい値（薄ノイズを切るなら 8 が目安）
+        false, // 黒背景・白文字 → false
+    );
 
     Status::SUCCESS
+}
+
+#[derive(Copy, Clone)]
+struct Bmp8<'a> {
+    pix_off: usize,
+    w: usize,
+    h: usize,
+    top_down: bool,
+    row_bytes: usize,  // 4バイト境界パディング込み
+    palette: &'a [u8], // 256×BGRA
+    data: &'a [u8],    // 画素インデックス
+}
+
+#[inline]
+fn rd_u16(b: &[u8], o: usize) -> u16 {
+    u16::from_le_bytes([b[o], b[o + 1]])
+}
+#[inline]
+fn rd_u32(b: &[u8], o: usize) -> u32 {
+    u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+}
+#[inline]
+fn rd_i32(b: &[u8], o: usize) -> i32 {
+    i32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+}
+
+fn parse_bmp8(data: &[u8]) -> Option<Bmp8<'_>> {
+    // "BM" (Windows形式) を前提とする。詳細は BITMAPFILEHEADER 構造体を参照
+    const BITMAP_FILE_HEADER_BF_OFF_BITS: usize = 2 + 4 + 2 + 2; // 10
+    const BITMAP_FILE_HEADER_SIZE: usize =
+        BITMAP_FILE_HEADER_BF_OFF_BITS + u32::BITS.div_ceil(8) as usize; // 14
+    // Windows DIB ヘッダは BITMAPINFOHEADER（40）を前提とする
+    const BITMAP_INFO_HEADER_SIZE: usize = 40;
+
+    let pixel_offset = rd_u32(data, BITMAP_FILE_HEADER_BF_OFF_BITS) as usize;
+
+    let width = rd_i32(data, 18);
+    let height = rd_i32(data, 22); // <0 で top-down
+    let planes = rd_u16(data, 26);
+    let bpp = rd_u16(data, 28);
+    let comp = rd_u32(data, 30);
+
+    if planes != 1 || bpp != 8 || comp != 0 {
+        return None;
+    }
+
+    let top_down = height < 0;
+    let (w, h) = (
+        width.unsigned_abs() as usize,
+        height.unsigned_abs() as usize,
+    );
+    let row_bytes = (w + 3) & !3; // 1B/px を 4B 境界に
+
+    // パレットは DIB の直後に 256×4B（BGRA）
+    let pal_off = BITMAP_FILE_HEADER_SIZE + BITMAP_INFO_HEADER_SIZE;
+    let pal_end = pal_off + 256 * 4;
+    if pal_end > data.len() || pixel_offset > data.len() {
+        return None;
+    }
+    let need = pixel_offset.checked_add(row_bytes.checked_mul(h)?)?;
+    if need > data.len() {
+        return None;
+    }
+
+    Some(Bmp8 {
+        pix_off: pixel_offset,
+        w,
+        h,
+        top_down,
+        row_bytes,
+        palette: &data[pal_off..pal_end],
+        data: &data[pixel_offset..need],
+    })
+}
+
+/// 8bpp（パレット）BMPの一部分（サブレクト）を、グレー値=αとして前景色でSRC-over合成（ノークリップ高速版）
+/// - fb_stride_px: 1行のピクセル数（bytes ではなく pixels）。= info.stride()
+/// - bgr_order: PixelFormat::Bgr なら true（OVMFはだいたいtrue）
+/// - (src_x,src_y,src_w,src_h): BMP 内の切り出し矩形（トップダウンは内部で面倒見る）
+/// - (dst_x,dst_y): 画面上の描画位置（非負）
+/// - alpha_min/alpha_max: 端カット（例: 8 / 255）
+/// - invert_gray: 白背景・黒文字の素材なら true、黒背景・白文字なら false
+#[inline]
+fn blit_glyph_bmp8_gray_as_alpha_region_noclip(
+    fb: &mut [u8],
+    fb_stride_px: usize,
+    bgr_order: bool,
+    dst_x: usize,
+    dst_y: usize,
+    bmp: Bmp8<'_>,
+    src_x: usize,
+    src_y: usize,
+    src_w: usize,
+    src_h: usize,
+    fr: u8,
+    fg: u8,
+    fbcol: u8,
+    alpha_min: u8,
+    alpha_max: u8,
+    invert_gray: bool,
+) {
+    let row_bytes = bmp.row_bytes;
+
+    for r in 0..src_h {
+        // BMPの上下方向を吸収
+        let sy = src_y + r;
+        let src_y_idx = if bmp.top_down { sy } else { bmp.h - 1 - sy };
+        let srow = src_y_idx * row_bytes;
+
+        let dy = dst_y + r;
+        let dst_row = dy * fb_stride_px * 4;
+
+        // 1ライン走査
+        for c in 0..src_w {
+            let sx = src_x + c;
+            let idx = bmp.data[srow + sx] as usize;
+
+            // パレット BGRA -> 輝度（R,G,Bの加重平均）
+            let b = bmp.palette[idx * 4 + 0] as u16;
+            let g = bmp.palette[idx * 4 + 1] as u16;
+            let r = bmp.palette[idx * 4 + 2] as u16;
+            let mut a = ((r * 77 + g * 150 + b * 29 + 128) >> 8) as u8;
+
+            if invert_gray {
+                a = 255u8.wrapping_sub(a);
+            }
+            if a <= alpha_min {
+                continue;
+            }
+            if a >= alpha_max {
+                // 完全不透明の高速経路
+                let di = dst_row + (dst_x + c) * 4;
+                if bgr_order {
+                    fb[di + 0] = fbcol;
+                    fb[di + 1] = fg;
+                    fb[di + 2] = fr;
+                } else {
+                    fb[di + 0] = fr;
+                    fb[di + 1] = fg;
+                    fb[di + 2] = fbcol;
+                }
+                fb[di + 3] = 0;
+                continue;
+            }
+
+            // 半透明：α合成
+            let di = dst_row + (dst_x + c) * 4;
+            let (dr, dg, db) = if bgr_order {
+                (fb[di + 2], fb[di + 1], fb[di + 0])
+            } else {
+                (fb[di + 0], fb[di + 1], fb[di + 2])
+            };
+
+            let a16 = a as u16;
+            let ia = 255u16 - a16;
+            let or = ((fr as u16 * a16) + (dr as u16 * ia) + 127) / 255;
+            let og = ((fg as u16 * a16) + (dg as u16 * ia) + 127) / 255;
+            let ob = ((fbcol as u16 * a16) + (db as u16 * ia) + 127) / 255;
+
+            if bgr_order {
+                fb[di + 0] = ob as u8;
+                fb[di + 1] = og as u8;
+                fb[di + 2] = or as u8;
+            } else {
+                fb[di + 0] = or as u8;
+                fb[di + 1] = og as u8;
+                fb[di + 2] = ob as u8;
+            }
+            fb[di + 3] = 0;
+        }
+    }
+}
+
+/// 1..=16 のセル番号を 4x4 グリッドで (src_x,src_y,src_w,src_h) に変換
+#[inline]
+fn sprite_cell_4x4(bmp_w: usize, bmp_h: usize, index1: usize) -> (usize, usize, usize, usize) {
+    // index1: 1..=16（空白を含めるなら16を空に）
+    let cols = 4usize;
+    let rows = 4usize;
+    let cell_w = bmp_w / cols; // 772/4 = 193
+    let cell_h = bmp_h / rows;
+
+    let i = index1 - 1;
+    let cx = i % cols;
+    let cy = i / cols;
+
+    (cx * cell_w, cy * cell_h, cell_w, cell_h)
+}
+
+#[inline]
+fn fill_rect(
+    fb: &mut [u8],
+    stride: usize,
+    bgr_order: bool,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    r: u8,
+    g: u8,
+    b: u8,
+) {
+    let (c0, c1, c2) = if bgr_order { (b, g, r) } else { (r, g, b) };
+    let y1 = y + h;
+    let x1 = x + w;
+    let mut yy = y;
+    while yy < y1 {
+        let base = yy * stride;
+        let mut xx = x;
+        while xx < x1 {
+            let off = (base + xx) * 4;
+            fb[off + 0] = c0;
+            fb[off + 1] = c1;
+            fb[off + 2] = c2;
+            fb[off + 3] = 0;
+            xx += 1;
+        }
+        yy += 1;
+    }
+}
+
+#[cfg(not(test))]
+#[panic_handler]
+fn panic_handler(_info: &core::panic::PanicInfo) -> ! {
+    loop {}
 }
