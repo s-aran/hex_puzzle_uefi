@@ -1,97 +1,162 @@
-use color_eyre::Result;
-use ratatui::prelude::*;
-use ratatui::{
-    crossterm::event::{self, Event, KeyCode, KeyEventKind},
-    layout::{Alignment, Constraint, Layout, Rect},
-    style::{Style, Stylize},
-    text::Line,
-    widgets::{Block, BorderType, Borders, Padding, Paragraph, Wrap},
-    DefaultTerminal, Frame,
+use crossterm::{
+    event::{self, Event, KeyCode, KeyEvent},
+    execute, terminal,
 };
+use ratatui::{
+    prelude::*,
+    widgets::{Block, BorderType, Borders, Padding, Paragraph},
+};
+use std::io::{self, stdout};
 
-fn main() -> Result<()> {
-    color_eyre::install()?;
-    let terminal = ratatui::init();
-    let result = run(terminal);
-    ratatui::restore();
-    result
-}
+fn main() -> anyhow::Result<()> {
+    // 端末セットアップ
+    terminal::enable_raw_mode()?;
+    let mut out = stdout();
+    execute!(out, terminal::EnterAlternateScreen)?;
+    let backend = CrosstermBackend::new(out);
+    let mut term = Terminal::new(backend)?;
 
-fn run(mut terminal: DefaultTerminal) -> Result<()> {
     loop {
-        terminal.draw(draw)?;
-        if let Event::Key(key) = event::read()? {
-            if key.kind == KeyEventKind::Press && key.code == KeyCode::Char('q') {
-                break Ok(());
+        term.draw(|f| render(f))?;
+
+        // 何か1キーで終了
+        if event::poll(std::time::Duration::from_millis(50))? {
+            if let Event::Key(k) = event::read()? {
+                match k.code {
+                    KeyCode::Char('q') | KeyCode::Esc | KeyCode::Enter => break,
+                    _ => event(k),
+                }
             }
         }
     }
+
+    // 後始末
+    terminal::disable_raw_mode()?;
+    execute!(io::stdout(), terminal::LeaveAlternateScreen)?;
+    Ok(())
 }
 
-fn draw(frame: &mut Frame) {
-    let (title_area, layout) = calculate_layout(frame.area());
+fn event(key: KeyEvent) {
+    match key.code {
+        KeyCode::Up => {
+            // 上キーが押されたときの処理
+        }
+        KeyCode::Down => {
+            // 下キーが押されたときの処理
+        }
+        KeyCode::Left => {
+            // 左キーが押されたときの処理
+        }
+        KeyCode::Right => {
+            // 右キーが押されたときの処理
+        }
+        _ => {}
+    }
+}
 
-    render_title(frame, title_area);
+fn render(f: &mut Frame) {
+    // ===== 設定 =====
+    const COLUMNS: u16 = 4;
+    const ROWS: u16 = 4;
+    const CELL_WIDTH: u16 = 9; // 1マスの幅(文字)
+    const CELL_HEIGHT: u16 = 5; // 1マスの高さ(文字)
 
-    let paragraph = placeholder_paragraph();
+    const OUTER_PADDING_WIDTH: u16 = 4; // グリッドの外側余白(左右)
+    const OUTER_PADDING_HEIGHT: u16 = 2; // グリッドの外側余白(上下)
 
-    let outer_layout = Layout::default()
+    // グリッド全体のサイズ
+    let piece_width = COLUMNS * CELL_WIDTH;
+    let piece_height = ROWS * CELL_HEIGHT;
+
+    // 画面全体のサイズ
+    let area = f.area();
+
+    let fx = area
+        .width
+        .saturating_sub(piece_width + OUTER_PADDING_WIDTH * 2);
+    let fy = area
+        .height
+        .saturating_sub(piece_height + OUTER_PADDING_HEIGHT * 2);
+    let outer_rect = Rect {
+        x: area.x + fx.div_euclid(2),
+        y: area.y + fy.div_euclid(2),
+        width: piece_width + OUTER_PADDING_WIDTH * 2,
+        height: piece_height + OUTER_PADDING_HEIGHT * 2,
+    };
+
+    let outer = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .title(" 2025 Advent Calendar - Day 10 ")
+        .title_alignment(Alignment::Center);
+    f.render_widget(outer.clone(), outer_rect);
+
+    // 画面中央にグリッド用Rectを配置
+    let x = area.x + area.width.saturating_sub(piece_width).div_euclid(2);
+    let y = area.y + area.height.saturating_sub(piece_height).div_euclid(2);
+    let grid = Rect {
+        x,
+        y,
+        width: piece_width,
+        height: piece_height,
+    };
+
+    // 行を固定長で4分割
+    let row_chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints(vec![Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(f.area());
+        .constraints(
+            (0..ROWS)
+                .map(|_| Constraint::Length(CELL_HEIGHT))
+                .collect::<Vec<_>>(),
+        )
+        .split(grid);
 
-    let inner_layout = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints(vec![Constraint::Percentage(25), Constraint::Percentage(75)])
-        .split(outer_layout[1]);
+    // サンプルの数値(15パズル風: 1..15, 空白=16)
+    // 実際はここをゲーム状態に差し替えればOK
+    let mut tiles: [u8; 16] = [0; 16];
+    for i in 0..15 {
+        tiles[i] = (i as u8) + 1;
+    } // [1..15, 0]
 
-    render_nested_blocks(&paragraph, frame, layout);
-}
+    for (r, row) in row_chunks.iter().enumerate() {
+        // 各行を固定長で4分割
+        let col_chunks = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints(
+                (0..COLUMNS)
+                    .map(|_| Constraint::Length(CELL_WIDTH))
+                    .collect::<Vec<_>>(),
+            )
+            .split(*row);
 
-/// Calculate the layout of the UI elements.
-///
-/// Returns a tuple of the title area and the main areas.
-fn calculate_layout(area: Rect) -> (Rect, Rect) {
-    let main_layout = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]);
-    let block_layout = Layout::vertical([Constraint::Max(4); 4]);
-    let [title_area, main_area] = main_layout.areas(area);
-    let main_areas = block_layout
-        .split(main_area)
-        .iter()
-        .map(|&area| {
-            Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
-                .split(area)
-                .to_vec()
-        })
-        .collect();
-    (title_area, main_areas)
-}
+        for (c, cell_rect) in col_chunks.iter().enumerate() {
+            let idx = (r as u16) * COLUMNS + (c as u16);
+            let val = tiles[idx as usize];
 
-fn render_title(frame: &mut Frame, area: Rect) {
-    frame.render_widget(
-        Paragraph::new("Block example. Press q to quit")
-            .dark_gray()
-            .alignment(Alignment::Center),
-        area,
-    );
-}
+            // まず枠線(Block)を描く
+            let block = Block::default().borders(Borders::ALL);
+            f.render_widget(block.clone(), *cell_rect);
 
-fn placeholder_paragraph() -> Paragraph<'static> {
-    let text = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.";
-    Paragraph::new(text.dark_gray()).wrap(Wrap { trim: true })
-}
+            // Blockの内側に、数字を「水平センター & 垂直中央の1行」に描く
+            let inner = block.inner(*cell_rect);
+            if inner.width > 0 && inner.height > 0 {
+                let text = if val == 0 {
+                    String::new()
+                } else {
+                    format!("{val:>2}")
+                };
+                let p = Paragraph::new(text).alignment(Alignment::Center);
 
-fn render_borders(paragraph: &Paragraph, border: Borders, frame: &mut Frame, area: Rect) {
-    let block = Block::new()
-        .borders(border)
-        .title(format!("Borders::{border:#?}"));
-    frame.render_widget(paragraph.clone().block(block), area);
-}
-
-fn render_nested_blocks(paragraph: &Paragraph, frame: &mut Frame, area: Rect) {
-    let outer_block = Block::bordered().title("Outer block");
-    let inner_block = Block::bordered().title("Inner block");
-    let inner = outer_block.inner(area);
-    frame.render_widget(outer_block, area);
-    frame.render_widget(paragraph.clone().block(inner_block), inner);
+                // 垂直中央の行(高さ=1)を作ってそこにParagraphを描画
+                let mid_y = inner.y + inner.height.saturating_sub(1).div_euclid(2);
+                let text_area = Rect {
+                    x: inner.x,
+                    y: mid_y,
+                    width: inner.width,
+                    height: 1,
+                };
+                f.render_widget(p, text_area);
+            }
+        }
+    }
 }
