@@ -43,11 +43,11 @@ impl Position {
 const FIELD_WIDTH: u8 = 4;
 const FIELD_HEIGHT: u8 = 4;
 
-pub struct PieceManager {
+pub struct Board {
     pieces: [Option<Piece>; 16],
 }
 
-impl PieceManager {
+impl Board {
     pub fn new() -> Self {
         const TOTAL: u8 = FIELD_WIDTH * FIELD_HEIGHT;
 
@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn test_transform() {
-        let manager = PieceManager::new();
+        let manager = Board::new();
 
         assert!(manager.pieces.len() > 0);
         assert_eq!((FIELD_WIDTH * FIELD_HEIGHT) as usize, manager.pieces.len());
@@ -201,98 +201,98 @@ mod tests {
 
     #[test]
     fn test_add_with_overflowing() {
-        let (added, overflowed) = PieceManager::add_with_overflowing(0, 0, 0);
+        let (added, overflowed) = Board::add_with_overflowing(0, 0, 0);
         assert!(!overflowed);
         assert_eq!(0, added);
 
-        let (added, overflowed) = PieceManager::add_with_overflowing(1, 0, 0);
+        let (added, overflowed) = Board::add_with_overflowing(1, 0, 0);
         assert!(overflowed);
         assert_eq!(0, added);
 
-        let (added, overflowed) = PieceManager::add_with_overflowing(0, 1, 0);
+        let (added, overflowed) = Board::add_with_overflowing(0, 1, 0);
         assert!(overflowed);
         assert_eq!(0, added);
 
-        let (added, overflowed) = PieceManager::add_with_overflowing(1, 1, 0);
+        let (added, overflowed) = Board::add_with_overflowing(1, 1, 0);
         assert!(overflowed);
         assert_eq!(0, added);
 
-        let (added, overflowed) = PieceManager::add_with_overflowing(1, 0, 1);
+        let (added, overflowed) = Board::add_with_overflowing(1, 0, 1);
         assert!(!overflowed);
         assert_eq!(1, added);
 
-        let (added, overflowed) = PieceManager::add_with_overflowing(1, 1, 1);
+        let (added, overflowed) = Board::add_with_overflowing(1, 1, 1);
         assert!(overflowed);
         assert_eq!(1, added);
 
-        let (added, overflowed) = PieceManager::add_with_overflowing(1, 1, 0);
+        let (added, overflowed) = Board::add_with_overflowing(1, 1, 0);
         assert!(overflowed);
         assert_eq!(0, added);
 
-        let (added, overflowed) = PieceManager::add_with_overflowing(0, -1, 1);
+        let (added, overflowed) = Board::add_with_overflowing(0, -1, 1);
         assert!(overflowed);
         assert_eq!(0, added);
 
-        let (added, overflowed) = PieceManager::add_with_overflowing(255, 1, 1);
+        let (added, overflowed) = Board::add_with_overflowing(255, 1, 1);
         assert!(overflowed);
         assert_eq!(1, added);
 
-        let (added, overflowed) = PieceManager::add_with_overflowing(1, 255, 1);
+        let (added, overflowed) = Board::add_with_overflowing(1, 255, 1);
         assert!(overflowed);
         assert_eq!(1, added);
 
-        let (added, overflowed) = PieceManager::add_with_overflowing(254, 1, 255);
+        let (added, overflowed) = Board::add_with_overflowing(254, 1, 255);
         assert!(!overflowed);
         assert_eq!(255, added);
 
-        let (added, overflowed) = PieceManager::add_with_overflowing(1, 254, 255);
+        let (added, overflowed) = Board::add_with_overflowing(1, 254, 255);
         assert!(!overflowed);
         assert_eq!(255, added);
     }
 
     #[test]
     fn test_make_pos_from_index() {
-        let pos = PieceManager::make_pos_from_index(0);
+        let pos = Board::make_pos_from_index(0);
         assert_eq!(0, pos.x());
         assert_eq!(0, pos.y());
         assert_eq!(0, pos.index());
 
-        let pos = PieceManager::make_pos_from_index(1);
+        let pos = Board::make_pos_from_index(1);
         assert_eq!(1, pos.x());
         assert_eq!(0, pos.y());
         assert_eq!(1, pos.index());
 
-        let pos = PieceManager::make_pos_from_index(3);
+        let pos = Board::make_pos_from_index(3);
         assert_eq!(3, pos.x());
         assert_eq!(0, pos.y());
         assert_eq!(3, pos.index());
 
-        let pos = PieceManager::make_pos_from_index(4);
+        let pos = Board::make_pos_from_index(4);
         assert_eq!(0, pos.x());
         assert_eq!(1, pos.y());
         assert_eq!(4, pos.index());
 
-        let pos = PieceManager::make_pos_from_index(5);
+        let pos = Board::make_pos_from_index(5);
         assert_eq!(1, pos.x());
         assert_eq!(1, pos.y());
         assert_eq!(5, pos.index());
 
-        let pos = PieceManager::make_pos_from_index(7);
+        let pos = Board::make_pos_from_index(7);
         assert_eq!(3, pos.x());
         assert_eq!(1, pos.y());
         assert_eq!(7, pos.index());
 
-        let pos = PieceManager::make_pos_from_index(8);
+        let pos = Board::make_pos_from_index(8);
         assert_eq!(0, pos.x());
         assert_eq!(2, pos.y());
         assert_eq!(8, pos.index());
 
-        let pos = PieceManager::make_pos_from_index(9);
+        let pos = Board::make_pos_from_index(9);
         assert_eq!(1, pos.x());
         assert_eq!(2, pos.y());
         assert_eq!(9, pos.index());
 
-        let pos = PieceManager::make_pos_from_index(10);
+        let pos = Board::make_pos_from_index(10);
         assert_eq!(2, pos.x());
         assert_eq!(2, pos.y());
         assert_eq!(10, pos.index());
@@ -300,7 +300,7 @@ mod tests {
 
     #[test]
     fn test_move() {
-        let mut manager = PieceManager::new();
+        let mut manager = Board::new();
 
         let actual = manager.get_none_pos();
         assert_eq!(FIELD_WIDTH * FIELD_HEIGHT - 1, actual.index);
