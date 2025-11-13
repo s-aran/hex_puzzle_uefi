@@ -78,19 +78,19 @@ impl Board {
         Position::new(x, y, index)
     }
 
+    pub fn get_piece_by_index(&self, index: usize) -> Option<&Piece> {
+        self.pieces[index].as_ref()
+    }
+
     pub fn get_piece_by_pos(&self, x: u8, y: u8) -> Option<&Piece> {
         let index = y * FIELD_HEIGHT + x;
-        self.pieces[index as usize].as_ref()
+        self.get_piece_by_index(index as usize)
     }
 
     fn get_none_pos(&self) -> Position {
         let index = self.pieces.iter().position(|e| e.is_none()).unwrap() as u8;
 
         Self::make_pos_from_index(index)
-    }
-
-    fn is_movable(&self, to: &Position) -> bool {
-        self.pieces[to.index() as usize].is_none()
     }
 
     fn swap_piece(&mut self, from: &Position, to: &Position) {
@@ -122,29 +122,25 @@ impl Board {
 
         let to = Self::make_pos_from_pos(added_width, added_height);
 
-        // if !self.is_movable(&to) {
-        //     return false;
-        // }
-
         self.swap_piece(&none_pos, &to);
 
         true
     }
 
     pub fn to_up(&mut self) -> bool {
-        self.to(0, -1)
-    }
-
-    pub fn to_down(&mut self) -> bool {
         self.to(0, 1)
     }
 
+    pub fn to_down(&mut self) -> bool {
+        self.to(0, -1)
+    }
+
     pub fn to_left(&mut self) -> bool {
-        self.to(-1, 0)
+        self.to(1, 0)
     }
 
     pub fn to_right(&mut self) -> bool {
-        self.to(1, 0)
+        self.to(-1, 0)
     }
 
     pub fn transform(&self) -> [[Option<&Piece>; FIELD_WIDTH as usize]; FIELD_HEIGHT as usize] {
@@ -312,9 +308,9 @@ mod tests {
         assert_eq!(FIELD_WIDTH - 1, actual.x);
         assert_eq!(FIELD_HEIGHT - 1, actual.y);
 
-        // left
+        // right
         {
-            assert!(manager.to_left());
+            assert!(manager.to_right());
 
             // none pos
             let actual = manager.get_none_pos();
@@ -330,9 +326,9 @@ mod tests {
             assert_eq!(14, actual.unwrap().value);
         }
 
-        // up
+        // down
         {
-            assert!(manager.to_up());
+            assert!(manager.to_down());
 
             // none pos
             let actual = manager.get_none_pos();
@@ -348,9 +344,9 @@ mod tests {
             assert_eq!(10, actual.unwrap().value);
         }
 
-        // right
+        // left
         {
-            assert!(manager.to_right());
+            assert!(manager.to_left());
 
             // none pos
             let actual = manager.get_none_pos();
@@ -366,9 +362,9 @@ mod tests {
             assert_eq!(11, actual.unwrap().value);
         }
 
-        // down
+        // up
         {
-            assert!(manager.to_down());
+            assert!(manager.to_up());
 
             // none pos
             let actual = manager.get_none_pos();

@@ -6,7 +6,10 @@ use ratatui::{
     prelude::*,
     widgets::{Block, BorderType, Borders, Padding, Paragraph},
 };
-use std::io::{self, stdout};
+use std::{
+    io::{self, stdout},
+    process::id,
+};
 
 use core::Board;
 
@@ -28,7 +31,7 @@ fn main() -> anyhow::Result<()> {
             if let Event::Key(k) = event::read()? {
                 match k.code {
                     KeyCode::Char('q') | KeyCode::Esc | KeyCode::Enter => break,
-                    _ => event(k),
+                    _ => event(k, &mut board),
                 }
             }
         }
@@ -40,19 +43,19 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn event(key: KeyEvent) {
+fn event(key: KeyEvent, board: &mut Board) {
     match key.code {
         KeyCode::Up => {
-            // 上キーが押されたときの処理
+            board.to_up();
         }
         KeyCode::Down => {
-            // 下キーが押されたときの処理
+            board.to_down();
         }
         KeyCode::Left => {
-            // 左キーが押されたときの処理
+            board.to_left();
         }
         KeyCode::Right => {
-            // 右キーが押されたときの処理
+            board.to_right();
         }
         _ => {}
     }
@@ -131,8 +134,7 @@ fn render(f: &mut Frame, board: &mut Board) {
 
         for (c, cell_rect) in col_chunks.iter().enumerate() {
             let idx = (r as u16) * COLUMNS + (c as u16);
-            let val = board.get_piece_by_pos(r as u8, c as u8);
-
+            let val = board.get_piece_by_index(idx as usize);
             if val.is_none() {
                 continue;
             }
