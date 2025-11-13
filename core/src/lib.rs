@@ -1,5 +1,10 @@
 #![no_std]
 
+pub trait GenerateRandom {
+    fn new() -> Self;
+    fn generate(&self);
+}
+
 #[derive(Copy, PartialEq, Eq, Debug, Clone)]
 pub struct Piece {
     value: u8,
@@ -73,7 +78,7 @@ impl Board {
         Position::new(x, y, index)
     }
 
-    fn get_piece_by_pos(&self, x: u8, y: u8) -> Option<&Piece> {
+    pub fn get_piece_by_pos(&self, x: u8, y: u8) -> Option<&Piece> {
         let index = y * FIELD_HEIGHT + x;
         self.pieces[index as usize].as_ref()
     }

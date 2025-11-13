@@ -8,7 +8,11 @@ use ratatui::{
 };
 use std::io::{self, stdout};
 
+use core::Board;
+
 fn main() -> anyhow::Result<()> {
+    let mut board = Board::new();
+
     // 端末セットアップ
     terminal::enable_raw_mode()?;
     let mut out = stdout();
@@ -17,7 +21,7 @@ fn main() -> anyhow::Result<()> {
     let mut term = Terminal::new(backend)?;
 
     loop {
-        term.draw(|f| render(f))?;
+        term.draw(|f| render(f, &mut board))?;
 
         // 何か1キーで終了
         if event::poll(std::time::Duration::from_millis(50))? {
@@ -54,7 +58,7 @@ fn event(key: KeyEvent) {
     }
 }
 
-fn render(f: &mut Frame) {
+fn render(f: &mut Frame, board: &mut Board) {
     // ===== 設定 =====
     const COLUMNS: u16 = 4;
     const ROWS: u16 = 4;
@@ -86,9 +90,9 @@ fn render(f: &mut Frame) {
 
     let outer = Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .title(" 2025 Advent Calendar - Day 10 ")
-        .title_alignment(Alignment::Center);
+        .border_type(BorderType::Rounded);
+    // .title(" 2025 Advent Calendar - Day 10 ")
+    // .title_alignment(Alignment::Center);
     f.render_widget(outer.clone(), outer_rect);
 
     // 画面中央にグリッド用Rectを配置
@@ -113,10 +117,6 @@ fn render(f: &mut Frame) {
 
     // サンプルの数値(15パズル風: 1..15, 空白=16)
     // 実際はここをゲーム状態に差し替えればOK
-    let mut tiles: [u8; 16] = [0; 16];
-    for i in 0..15 {
-        tiles[i] = (i as u8) + 1;
-    } // [1..15, 0]
 
     for (r, row) in row_chunks.iter().enumerate() {
         // 各行を固定長で4分割
@@ -131,7 +131,11 @@ fn render(f: &mut Frame) {
 
         for (c, cell_rect) in col_chunks.iter().enumerate() {
             let idx = (r as u16) * COLUMNS + (c as u16);
-            let val = tiles[idx as usize];
+            let val = board.get_piece_by_pos(r as u8, c as u8);
+
+            if val.is_none() {
+                continue;
+            }
 
             // まず枠線(Block)を描く
             let block = Block::default().borders(Borders::ALL);
@@ -140,11 +144,8 @@ fn render(f: &mut Frame) {
             // Blockの内側に、数字を「水平センター & 垂直中央の1行」に描く
             let inner = block.inner(*cell_rect);
             if inner.width > 0 && inner.height > 0 {
-                let text = if val == 0 {
-                    String::new()
-                } else {
-                    format!("{val:>2}")
-                };
+                let text = format!("{:X}", val.unwrap().value());
+
                 let p = Paragraph::new(text).alignment(Alignment::Center);
 
                 // 垂直中央の行(高さ=1)を作ってそこにParagraphを描画
