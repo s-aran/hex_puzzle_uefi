@@ -30,7 +30,7 @@ fn main() -> anyhow::Result<()> {
         if event::poll(std::time::Duration::from_millis(50))? {
             if let Event::Key(k) = event::read()? {
                 match k.code {
-                    KeyCode::Char('q') | KeyCode::Esc | KeyCode::Enter => break,
+                    KeyCode::Esc | KeyCode::Enter => break,
                     _ => event(k, &mut board),
                 }
             }
@@ -45,16 +45,16 @@ fn main() -> anyhow::Result<()> {
 
 fn event(key: KeyEvent, board: &mut Board) {
     match key.code {
-        KeyCode::Up => {
+        KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('w') => {
             board.to_up();
         }
-        KeyCode::Down => {
+        KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('s') => {
             board.to_down();
         }
-        KeyCode::Left => {
+        KeyCode::Left | KeyCode::Char('h') | KeyCode::Char('a') => {
             board.to_left();
         }
-        KeyCode::Right => {
+        KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('d') => {
             board.to_right();
         }
         _ => {}

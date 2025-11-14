@@ -112,9 +112,9 @@ impl Board {
         let none_pos = self.get_none_pos();
 
         let (added_width, overflowed_width) =
-            Self::add_with_overflowing(none_pos.x(), x as i16, FIELD_WIDTH);
+            Self::add_with_overflowing(none_pos.x(), x as i16, FIELD_WIDTH - 1);
         let (added_height, overflowed_height) =
-            Self::add_with_overflowing(none_pos.y(), y as i16, FIELD_HEIGHT);
+            Self::add_with_overflowing(none_pos.y(), y as i16, FIELD_HEIGHT - 1);
 
         if overflowed_width || overflowed_height {
             return false;
