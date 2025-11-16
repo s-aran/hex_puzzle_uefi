@@ -6,6 +6,8 @@ edition = "2024"
 [dependencies]
 rgb = { version = "0.8.52", default-features = false }
 uefi = { version = "0.36.1", default-features = false }
+puzzle_core = { version = "*", path = "../core" }
+
 
 [profile.release]
 lto = true

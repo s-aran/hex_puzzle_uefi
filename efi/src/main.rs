@@ -8,6 +8,7 @@ use uefi::boot;
 use uefi::boot::ScopedProtocol;
 use uefi::prelude::*;
 use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
+use uefi::proto::rng::Rng;
 
 // ピースに表示する文字の画像 (8bppグレースケール)
 static DIGITS_BMP8: &[u8] = include_bytes!("../../assets/pieces.bmp");
@@ -113,6 +114,27 @@ fn main() -> Status {
         Err(e) => return e.status(),
     };
 
+    let h_rng = match boot::get_handle_for_protocol::<Rng>() {
+        Ok(h) => h,
+        Err(e) => return e.status(),
+    };
+
+    let mut rng_scoped = match boot::open_protocol_exclusive::<Rng>(h_rng) {
+        Ok(p) => p,
+        Err(e) => return e.status(),
+    };
+
+    let mut buf = [0u8; 16];
+    let p = rng_scoped.get_mut().expect("get_rng() failed");
+    if let Err(e) = p.get_rng(None, &mut buf) {
+        uefi::println!("RNG get_rng() error: {:?}", e);
+        return e.status();
+    }
+
+    let digit = (buf[0] % 16) as usize + 1; // 1..=16
+
+    uefi::println!("Drawing digit {}", digit);
+
     // 画面情報
     let info = gop.current_mode_info();
     let (screen_width, screen_height) = info.resolution();
@@ -122,8 +144,8 @@ fn main() -> Status {
     // タイル領域（例）
     let tile_x = 0usize;
     let tile_y = 0usize;
-    let tile_w = 196usize;
-    let tile_h = 196usize;
+    let tile_w = 128usize;
+    let tile_h = 128usize;
 
     let mut ctx = FrameCtx::new_from_gop(&mut gop);
     let brush = Brush::new(RGB8::new(42, 53, 53));
@@ -144,7 +166,7 @@ fn main() -> Status {
     let bmp = parse_bmp8(DIGITS_BMP8).expect("bmp8 parse failed");
 
     // 例：数字「12」を取り出す（1..=16）
-    let (sx, sy, sw_cell, sh_cell) = sprite_cell_4x4(bmp.w, bmp.h, 12);
+    let (sx, sy, sw_cell, sh_cell) = sprite_cell_4x4(bmp.w, bmp.h, digit);
 
     // 196x196 のタイル中央に 193x193 のセルを置くので 1～2px 余る → 中央寄せ
     let gx = tile_x + (tile_w - sw_cell) / 2;
@@ -152,9 +174,21 @@ fn main() -> Status {
 
     // 合成（黒背景・白文字素材なら invert_gray=false）
     blit_glyph_bmp8_gray_as_alpha_region_noclip(
-        &mut ctx.fb, stride, bgr_order, gx, gy, bmp, sx, sy, sw_cell, sh_cell, 255, 255,
+        &mut ctx.fb,
+        stride,
+        bgr_order,
+        gx,
+        gy,
+        bmp,
+        sx,
+        sy,
+        sw_cell,
+        sh_cell,
+        255,
+        255,
         255, // 前景色（文字色）
-        8, 255,   // αしきい値（薄ノイズを切るなら 8 が目安）
+        8,
+        255,   // αしきい値（薄ノイズを切るなら 8 が目安）
         false, // 黒背景・白文字 → false
     );
 
@@ -163,7 +197,6 @@ fn main() -> Status {
 
 #[derive(Copy, Clone)]
 struct Bmp8<'a> {
-    pix_off: usize,
     w: usize,
     h: usize,
     top_down: bool,
@@ -224,7 +257,6 @@ fn parse_bmp8(data: &[u8]) -> Option<Bmp8<'_>> {
     }
 
     Some(Bmp8 {
-        pix_off: pixel_offset,
         w,
         h,
         top_down,
@@ -346,38 +378,6 @@ fn sprite_cell_4x4(bmp_w: usize, bmp_h: usize, index1: usize) -> (usize, usize, 
     let cy = i / cols;
 
     (cx * cell_w, cy * cell_h, cell_w, cell_h)
-}
-
-#[inline]
-fn fill_rect(
-    fb: &mut [u8],
-    stride: usize,
-    bgr_order: bool,
-    x: usize,
-    y: usize,
-    w: usize,
-    h: usize,
-    r: u8,
-    g: u8,
-    b: u8,
-) {
-    let (c0, c1, c2) = if bgr_order { (b, g, r) } else { (r, g, b) };
-    let y1 = y + h;
-    let x1 = x + w;
-    let mut yy = y;
-    while yy < y1 {
-        let base = yy * stride;
-        let mut xx = x;
-        while xx < x1 {
-            let off = (base + xx) * 4;
-            fb[off + 0] = c0;
-            fb[off + 1] = c1;
-            fb[off + 2] = c2;
-            fb[off + 3] = 0;
-            xx += 1;
-        }
-        yy += 1;
-    }
 }
 
 #[cfg(not(test))]
