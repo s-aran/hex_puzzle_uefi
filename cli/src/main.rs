@@ -38,12 +38,13 @@ fn main() -> anyhow::Result<()> {
     let backend = CrosstermBackend::new(out);
     let mut term = Terminal::new(backend)?;
 
-    let _ = game_loop(&mut term, &mut game);
+    let res = game_loop(&mut term, &mut game);
 
     // 後始末
     terminal::disable_raw_mode()?;
     execute!(io::stdout(), terminal::LeaveAlternateScreen)?;
-    Ok(())
+
+    res
 }
 
 fn game_loop(
@@ -53,7 +54,7 @@ fn game_loop(
     loop {
         term.draw(|f| render(f, game))?;
 
-        // 何か1キーで終了
+        // Esc または Enter で終了
         if event::poll(std::time::Duration::from_millis(50))? {
             if let Event::Key(k) = event::read()? {
                 match k.code {
