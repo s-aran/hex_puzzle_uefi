@@ -69,18 +69,28 @@ fn game_loop(
 }
 
 fn key_event(key: KeyEvent, game: &mut TuiGame) {
+    let allow_move = !game.is_solved();
+
     match key.code {
         KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('w') => {
-            game.board_mut().to_up();
+            if allow_move {
+                game.board_mut().to_up();
+            }
         }
         KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('s') => {
-            game.board_mut().to_down();
+            if allow_move {
+                game.board_mut().to_down();
+            }
         }
         KeyCode::Left | KeyCode::Char('h') | KeyCode::Char('a') => {
-            game.board_mut().to_left();
+            if allow_move {
+                game.board_mut().to_left();
+            }
         }
         KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('d') => {
-            game.board_mut().to_right();
+            if allow_move {
+                game.board_mut().to_right();
+            }
         }
         KeyCode::Char('n') => {
             game.reset();
@@ -163,27 +173,25 @@ fn render(f: &mut Frame, game: &TuiGame) {
                 continue;
             }
 
-            // まず枠線 (Block) を描く
+            // 枠線 (Block) を描く
             let block = Block::default().borders(Borders::ALL);
-            // Block の内側に、数字を「水平センター & 垂直中央の1行」に描く
+            // Block の内側にラベルを「水平センター & 垂直中央の1行」に描く
             let inner = block.inner(*cell_rect);
-
             f.render_widget(block, *cell_rect);
 
-            if inner.width > 0 && inner.height > 0 {
-                let text = format!("{:X}", val.unwrap().value() + 1);
-                let p = Paragraph::new(text).alignment(Alignment::Center);
+            // ラベル準備
+            let label = format!("{:X}", val.unwrap().value() + 1);
+            let paragraph = Paragraph::new(label).alignment(Alignment::Center);
 
-                // 垂直中央の行 (高さ: 1) を作ってそこにParagraphを描画
-                let mid_y = inner.y + inner.height.saturating_sub(1).div_euclid(2);
-                let text_area = Rect {
-                    x: inner.x,
-                    y: mid_y,
-                    width: inner.width,
-                    height: 1,
-                };
-                f.render_widget(p, text_area);
-            }
+            // 垂直中央の行 (高さ: 1) を作ってそこにラベルを描画
+            let center_y = inner.y + inner.height.saturating_sub(1).div_euclid(2);
+            let label_area = Rect {
+                x: inner.x,
+                y: center_y,
+                width: inner.width,
+                height: 1,
+            };
+            f.render_widget(paragraph, label_area);
         }
     }
 }
