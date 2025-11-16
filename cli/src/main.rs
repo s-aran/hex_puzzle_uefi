@@ -11,11 +11,11 @@ use std::io::{self, stdout};
 
 use puzzle_core::{BOARD_HEIGHT, BOARD_WIDTH, Game, Randomize};
 
-struct Random {
+struct PuzzleRandom {
     rng: rand::rngs::ThreadRng,
 }
 
-impl Randomize for Random {
+impl Randomize for PuzzleRandom {
     fn new() -> Self {
         Self { rng: rand::rng() }
     }
@@ -25,11 +25,12 @@ impl Randomize for Random {
     }
 }
 
-type TuiGame = Game<Random>;
+// 長いので型エイリアスを用意
+type TuiGame = Game<PuzzleRandom>;
 
 fn main() -> anyhow::Result<()> {
     let mut game = TuiGame::new();
-    game.shuffle();
+    game.new_game();
 
     // 端末セットアップ
     terminal::enable_raw_mode()?;
@@ -38,13 +39,14 @@ fn main() -> anyhow::Result<()> {
     let backend = CrosstermBackend::new(out);
     let mut term = Terminal::new(backend)?;
 
-    let res = game_loop(&mut term, &mut game);
+    // ゲームループ
+    let result = game_loop(&mut term, &mut game);
 
     // 後始末
     terminal::disable_raw_mode()?;
     execute!(io::stdout(), terminal::LeaveAlternateScreen)?;
 
-    res
+    result
 }
 
 fn game_loop(
@@ -72,29 +74,20 @@ fn key_event(key: KeyEvent, game: &mut TuiGame) {
     let allow_move = !game.is_solved();
 
     match key.code {
-        KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('w') => {
-            if allow_move {
-                game.board_mut().to_up();
-            }
+        KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('w') if allow_move => {
+            game.board_mut().to_up();
         }
-        KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('s') => {
-            if allow_move {
-                game.board_mut().to_down();
-            }
+        KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('s') if allow_move => {
+            game.board_mut().to_down();
         }
-        KeyCode::Left | KeyCode::Char('h') | KeyCode::Char('a') => {
-            if allow_move {
-                game.board_mut().to_left();
-            }
+        KeyCode::Left | KeyCode::Char('h') | KeyCode::Char('a') if allow_move => {
+            game.board_mut().to_left();
         }
-        KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('d') => {
-            if allow_move {
-                game.board_mut().to_right();
-            }
+        KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('d') if allow_move => {
+            game.board_mut().to_right();
         }
         KeyCode::Char('n') => {
-            game.reset();
-            game.shuffle();
+            game.new_game();
         }
         _ => {}
     }
@@ -168,30 +161,27 @@ fn render(f: &mut Frame, game: &TuiGame) {
 
         for (c, cell_rect) in column_chunks.iter().enumerate() {
             let index = r * (COLUMNS as usize) + c;
-            let val = board.get_tile_by_index(index);
-            if val.is_none() {
-                continue;
+            if let Some(val) = board.get_tile_by_index(index) {
+                // 枠線 (Block) を描く
+                let block = Block::default().borders(Borders::ALL);
+                // Block の内側にラベルを「水平センター & 垂直中央の1行」に描く
+                let inner = block.inner(*cell_rect);
+                f.render_widget(block, *cell_rect);
+
+                // ラベル準備
+                let label = format!("{:X}", val.value() + 1);
+                let paragraph = Paragraph::new(label).alignment(Alignment::Center);
+
+                // 垂直中央の行 (高さ: 1) を作ってそこにラベルを描画
+                let center_y = inner.y + inner.height.saturating_sub(1).div_euclid(2);
+                let label_area = Rect {
+                    x: inner.x,
+                    y: center_y,
+                    width: inner.width,
+                    height: 1,
+                };
+                f.render_widget(paragraph, label_area);
             }
-
-            // 枠線 (Block) を描く
-            let block = Block::default().borders(Borders::ALL);
-            // Block の内側にラベルを「水平センター & 垂直中央の1行」に描く
-            let inner = block.inner(*cell_rect);
-            f.render_widget(block, *cell_rect);
-
-            // ラベル準備
-            let label = format!("{:X}", val.unwrap().value() + 1);
-            let paragraph = Paragraph::new(label).alignment(Alignment::Center);
-
-            // 垂直中央の行 (高さ: 1) を作ってそこにラベルを描画
-            let center_y = inner.y + inner.height.saturating_sub(1).div_euclid(2);
-            let label_area = Rect {
-                x: inner.x,
-                y: center_y,
-                width: inner.width,
-                height: 1,
-            };
-            f.render_widget(paragraph, label_area);
         }
     }
 }

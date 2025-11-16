@@ -78,26 +78,27 @@ impl Board {
     }
 
     #[inline(always)]
-    fn add_with_overflowing(lhs: u8, rhs: i16, max: u8) -> (u8, bool) {
-        const MIN: u8 = u8::MIN;
-        let added = (lhs as i16) + rhs;
-        (
-            added.clamp(MIN as i16, max as i16) as u8,
-            added > (max as i16) || added < (MIN as i16),
-        )
+    fn checked_add_in_range(lhs: u8, rhs: i8, max: u8) -> Option<u8> {
+        // 一旦アップキャストしてオーバーフロー回避
+        let added = lhs as i16 + rhs as i16;
+        (added == added.clamp(u8::MIN as i16, max as i16)).then(|| added as u8)
     }
 
-    fn to(&mut self, x: i8, y: i8) -> bool {
+    fn to(&mut self, dx: i8, dy: i8) -> bool {
+        const WIDTH_MAX: u8 = BOARD_WIDTH - 1;
+        const HEIGHT_MAX: u8 = BOARD_HEIGHT - 1;
+
         let none_pos = self.get_none_pos();
 
-        let (added_width, overflowed_width) =
-            Self::add_with_overflowing(none_pos.x, x as i16, BOARD_WIDTH - 1);
-        let (added_height, overflowed_height) =
-            Self::add_with_overflowing(none_pos.y, y as i16, BOARD_HEIGHT - 1);
+        let added_width = match Self::checked_add_in_range(none_pos.x, dx, WIDTH_MAX) {
+            Some(v) => v,
+            None => return false,
+        };
 
-        if overflowed_width || overflowed_height {
-            return false;
-        }
+        let added_height = match Self::checked_add_in_range(none_pos.y, dy, HEIGHT_MAX) {
+            Some(v) => v,
+            None => return false,
+        };
 
         let to = added_height * BOARD_WIDTH + added_width;
         self.swap_tile(none_pos.to_index(), to);
@@ -168,6 +169,11 @@ where
         self.last_direction_index = Self::INITIAL_LAST_DIRECTION_INDEX;
     }
 
+    pub fn new_game(&mut self) {
+        self.reset();
+        self.shuffle();
+    }
+
     fn get_reverse_direction_index(direction_index: u8) -> u8 {
         direction_index ^ 0x01 // 下位 1bit を XOR すると逆方向になる (up, down, left, right を前提)
     }
@@ -226,54 +232,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_add_with_overflowing() {
-        let (added, overflowed) = Board::add_with_overflowing(0, 0, 0);
-        assert!(!overflowed);
-        assert_eq!(0, added);
+    fn test_checked_add_in_range() {
+        let result = Board::checked_add_in_range(0, 0, 0);
+        assert!(result.is_some());
+        assert_eq!(0, result.unwrap());
 
-        let (added, overflowed) = Board::add_with_overflowing(1, 0, 0);
-        assert!(overflowed);
-        assert_eq!(0, added);
+        let result = Board::checked_add_in_range(1, 0, 0);
+        assert!(result.is_none());
 
-        let (added, overflowed) = Board::add_with_overflowing(0, 1, 0);
-        assert!(overflowed);
-        assert_eq!(0, added);
+        let result = Board::checked_add_in_range(0, 1, 0);
+        assert!(result.is_none());
 
-        let (added, overflowed) = Board::add_with_overflowing(1, 1, 0);
-        assert!(overflowed);
-        assert_eq!(0, added);
+        let result = Board::checked_add_in_range(1, 1, 0);
+        assert!(result.is_none());
 
-        let (added, overflowed) = Board::add_with_overflowing(1, 0, 1);
-        assert!(!overflowed);
-        assert_eq!(1, added);
+        let result = Board::checked_add_in_range(1, 0, 1);
+        assert!(result.is_some());
+        assert_eq!(1, result.unwrap());
 
-        let (added, overflowed) = Board::add_with_overflowing(1, 1, 1);
-        assert!(overflowed);
-        assert_eq!(1, added);
+        let result = Board::checked_add_in_range(1, 1, 1);
+        assert!(result.is_none());
 
-        let (added, overflowed) = Board::add_with_overflowing(1, 1, 0);
-        assert!(overflowed);
-        assert_eq!(0, added);
+        let result = Board::checked_add_in_range(1, 1, 0);
+        assert!(result.is_none());
 
-        let (added, overflowed) = Board::add_with_overflowing(0, -1, 1);
-        assert!(overflowed);
-        assert_eq!(0, added);
+        let result = Board::checked_add_in_range(0, -1, 1);
+        assert!(result.is_none());
 
-        let (added, overflowed) = Board::add_with_overflowing(255, 1, 1);
-        assert!(overflowed);
-        assert_eq!(1, added);
+        let result = Board::checked_add_in_range(255, 1, 1);
+        assert!(result.is_none());
 
-        let (added, overflowed) = Board::add_with_overflowing(1, 255, 1);
-        assert!(overflowed);
-        assert_eq!(1, added);
+        let result = Board::checked_add_in_range(254, 1, 255);
+        assert!(result.is_some());
+        assert_eq!(255, result.unwrap());
 
-        let (added, overflowed) = Board::add_with_overflowing(254, 1, 255);
-        assert!(!overflowed);
-        assert_eq!(255, added);
-
-        let (added, overflowed) = Board::add_with_overflowing(1, 254, 255);
-        assert!(!overflowed);
-        assert_eq!(255, added);
+        let result = Board::checked_add_in_range(255, 1, 255);
+        assert!(result.is_none());
     }
 
     #[test]
