@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.100"
 color-eyre = "0.6.5"
-core = { version = "*", path = "../core" }
+puzzle_core = { version = "*", path = "../core" }
 crossterm = "0.29.0"
 rand = "0.9.2"
 ratatui = "0.29.0"

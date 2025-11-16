@@ -77,8 +77,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "color-eyre",
- "core",
  "crossterm 0.29.0",
+ "puzzle_core",
  "rand",
  "ratatui",
 ]
@@ -132,10 +132,6 @@ checksum = "bb402b8d4c85569410425650ce3eddc7d698ed96d39a73f941b08fb63082f1e7"
 dependencies = [
  "unicode-segmentation",
 ]
-
-[[package]]
-name = "core"
-version = "0.1.0"
 
 [[package]]
 name = "crossterm"
@@ -527,6 +523,10 @@ checksum = "5ee95bc4ef87b8d5ba32e8b7714ccc834865276eab0aed5c9958d00ec45f49e8"
 dependencies = [
  "unicode-ident",
 ]
+
+[[package]]
+name = "puzzle_core"
+version = "0.1.0"
 
 [[package]]
 name = "quote"

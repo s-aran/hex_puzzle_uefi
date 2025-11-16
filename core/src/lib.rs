@@ -1,16 +1,16 @@
 #![no_std]
 
-pub trait GenerateRandom {
+pub trait Randomize {
     fn new() -> Self;
-    fn generate(&self);
+    fn generate(&mut self) -> u8;
 }
 
-#[derive(Copy, PartialEq, Eq, Debug, Clone)]
-pub struct Piece {
+#[derive(Copy, Clone, Debug)]
+pub struct Tile {
     value: u8,
 }
 
-impl Piece {
+impl Tile {
     pub fn new(value: u8) -> Self {
         Self { value }
     }
@@ -20,109 +20,87 @@ impl Piece {
     }
 }
 
+pub const BOARD_WIDTH: u8 = 4;
+pub const BOARD_HEIGHT: u8 = 4;
+
 #[derive(Debug)]
-pub(crate) struct Position {
-    x: u8,
-    y: u8,
-    index: u8,
+pub struct Point {
+    pub x: u8,
+    pub y: u8,
 }
 
-impl Position {
-    pub fn new(x: u8, y: u8, index: u8) -> Self {
-        Self { x, y, index }
+impl Point {
+    pub fn new(x: u8, y: u8) -> Self {
+        Self { x, y }
     }
 
-    pub(crate) fn x(&self) -> u8 {
-        self.x
+    pub fn new_from_index(index: u8) -> Self {
+        Self::new(index % BOARD_WIDTH, index / BOARD_WIDTH)
     }
 
-    pub(crate) fn y(&self) -> u8 {
-        self.y
-    }
-
-    pub(crate) fn index(&self) -> u8 {
-        self.index
+    pub fn to_index(&self) -> u8 {
+        self.y * BOARD_WIDTH + self.x
     }
 }
-
-const FIELD_WIDTH: u8 = 4;
-const FIELD_HEIGHT: u8 = 4;
 
 pub struct Board {
-    pieces: [Option<Piece>; 16],
+    tiles: [Option<Tile>; (BOARD_WIDTH * BOARD_HEIGHT) as usize],
 }
 
 impl Board {
     pub fn new() -> Self {
-        const TOTAL: u8 = FIELD_WIDTH * FIELD_HEIGHT;
+        const TOTAL: u8 = BOARD_WIDTH * BOARD_HEIGHT;
 
-        let mut pieces = [None; TOTAL as usize];
+        let mut tiles = [None; TOTAL as usize];
         for i in 0..(TOTAL - 1) {
-            pieces[i as usize] = Some(Piece::new(i as u8));
+            tiles[i as usize] = Some(Tile::new(i as u8));
         }
-        pieces[(TOTAL - 1) as usize] = None;
+        tiles[(TOTAL - 1) as usize] = None;
 
-        Self { pieces }
+        Self { tiles }
     }
 
-    fn make_pos_from_index(index: u8) -> Position {
-        let x = index % FIELD_WIDTH;
-        let y = index / FIELD_HEIGHT;
-
-        Position::new(x, y, index)
+    pub fn get_tile_by_index(&self, index: usize) -> Option<&Tile> {
+        self.tiles[index].as_ref()
     }
 
-    fn make_pos_from_pos(x: u8, y: u8) -> Position {
-        let index = y * FIELD_HEIGHT + x;
-
-        Position::new(x, y, index)
+    pub fn get_tile_by_pos(&self, x: u8, y: u8) -> Option<&Tile> {
+        let index = y * BOARD_WIDTH + x;
+        self.get_tile_by_index(index as usize)
     }
 
-    pub fn get_piece_by_index(&self, index: usize) -> Option<&Piece> {
-        self.pieces[index].as_ref()
+    fn get_none_pos(&self) -> Point {
+        Point::new_from_index(self.tiles.iter().position(|e| e.is_none()).unwrap() as u8)
     }
 
-    pub fn get_piece_by_pos(&self, x: u8, y: u8) -> Option<&Piece> {
-        let index = y * FIELD_HEIGHT + x;
-        self.get_piece_by_index(index as usize)
-    }
-
-    fn get_none_pos(&self) -> Position {
-        let index = self.pieces.iter().position(|e| e.is_none()).unwrap() as u8;
-
-        Self::make_pos_from_index(index)
-    }
-
-    fn swap_piece(&mut self, from: &Position, to: &Position) {
-        let tmp = self.pieces[to.index() as usize];
-
-        self.pieces[to.index() as usize] = self.pieces[from.index() as usize];
-        self.pieces[from.index() as usize] = tmp;
+    fn swap_tile(&mut self, from: u8, to: u8) {
+        self.tiles.swap(from as usize, to as usize);
     }
 
     #[inline(always)]
     fn add_with_overflowing(lhs: u8, rhs: i16, max: u8) -> (u8, bool) {
-        const MIN: u8 = 0;
+        const MIN: u8 = u8::MIN;
         let added = (lhs as i16) + rhs;
-        let overflowed = added > (max as i16) || added < (MIN as i16);
-        (added.clamp(MIN as i16, max as i16) as u8, overflowed)
+        (
+            added.clamp(MIN as i16, max as i16) as u8,
+            added > (max as i16) || added < (MIN as i16),
+        )
     }
 
     fn to(&mut self, x: i8, y: i8) -> bool {
         let none_pos = self.get_none_pos();
 
         let (added_width, overflowed_width) =
-            Self::add_with_overflowing(none_pos.x(), x as i16, FIELD_WIDTH - 1);
+            Self::add_with_overflowing(none_pos.x, x as i16, BOARD_WIDTH - 1);
         let (added_height, overflowed_height) =
-            Self::add_with_overflowing(none_pos.y(), y as i16, FIELD_HEIGHT - 1);
+            Self::add_with_overflowing(none_pos.y, y as i16, BOARD_HEIGHT - 1);
 
         if overflowed_width || overflowed_height {
             return false;
         }
 
-        let to = Self::make_pos_from_pos(added_width, added_height);
-
-        self.swap_piece(&none_pos, &to);
+        let to = added_height * BOARD_WIDTH + added_width;
+        self.swap_tile(none_pos.to_index(), to);
 
         true
     }
@@ -142,63 +120,110 @@ impl Board {
     pub fn to_right(&mut self) -> bool {
         self.to(-1, 0)
     }
+}
 
-    pub fn transform(&self) -> [[Option<&Piece>; FIELD_WIDTH as usize]; FIELD_HEIGHT as usize] {
-        let mut result: [[Option<&Piece>; FIELD_WIDTH as usize]; FIELD_HEIGHT as usize] =
-            [[None; FIELD_WIDTH as usize]; FIELD_HEIGHT as usize];
+pub struct Game<T>
+where
+    T: Randomize,
+{
+    board: Board,
+    random: T,
+    last_direction_index: u8,
+}
 
-        for y in 0..FIELD_HEIGHT {
-            for x in 0..FIELD_WIDTH {
-                let i = (y * FIELD_HEIGHT) as usize + x as usize;
-                result[y as usize][x as usize] = self.pieces[i].as_ref();
+impl<T> Game<T>
+where
+    T: Randomize,
+{
+    const SHUFFLE_COUNT: u32 = 65_536; // シャッフル回数。キリの良い回数
+    const DIRECTIONS: [fn(&mut Board) -> bool; 4] = [
+        Board::to_up,
+        Board::to_down,
+        Board::to_left,
+        Board::to_right,
+    ];
+    const INITIAL_LAST_DIRECTION_INDEX: u8 = 1; // 最終入力が to_down だったことにする
+
+    pub fn new() -> Self {
+        let board = Board::new();
+        let random = T::new();
+
+        Self {
+            board,
+            random,
+            last_direction_index: Self::INITIAL_LAST_DIRECTION_INDEX,
+        }
+    }
+
+    pub fn board(&self) -> &Board {
+        &self.board
+    }
+
+    pub fn board_mut(&mut self) -> &mut Board {
+        &mut self.board
+    }
+
+    pub fn reset(&mut self) {
+        self.board = Board::new();
+        self.last_direction_index = Self::INITIAL_LAST_DIRECTION_INDEX;
+    }
+
+    fn get_reverse_direction_index(direction_index: u8) -> u8 {
+        direction_index ^ 0x01 // 下位 1bit を XOR すると逆方向になる (up, down, left, right を前提)
+    }
+
+    fn get_direction(&mut self) -> u8 {
+        loop {
+            let rand = self.random.generate();
+            let direction_index = rand & 0x03; // 下位 2bit を方向に使用
+
+            // 直前の移動方向の逆でなければそのまま返す
+            if direction_index != Self::get_reverse_direction_index(self.last_direction_index) {
+                return direction_index;
+            }
+
+            // 逆方向でもたまには許可する。上位 3bit がすべて 0 なら許可
+            if ((rand >> 3) & 0x07) == 0 {
+                return direction_index;
+            }
+
+            // 逆方向なら別の方向を生成する
+            continue;
+        }
+    }
+
+    pub fn shuffle(&mut self) {
+        for _ in 0..Self::SHUFFLE_COUNT {
+            let direction = self.get_direction();
+            if Self::DIRECTIONS[direction as usize](&mut self.board) {
+                self.last_direction_index = direction;
+            }
+        }
+    }
+
+    pub fn is_solved(&self) -> bool {
+        const TOTAL: u8 = BOARD_WIDTH * BOARD_HEIGHT;
+
+        // 最後 (右下) がアキマスでなければ未解決
+        if self.board.get_none_pos().to_index() != (TOTAL - 1) {
+            return false;
+        }
+
+        // タイルが正しい位置にないなら未解決
+        for i in 0..(TOTAL - 1) {
+            let tile = self.board.get_tile_by_index(i as usize);
+            if tile.is_none() || tile.unwrap().value() != i {
+                return false;
             }
         }
 
-        result
+        true
     }
-}
-
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-
-    #[test]
-    fn test_transform() {
-        let manager = Board::new();
-
-        assert!(manager.pieces.len() > 0);
-        assert_eq!((FIELD_WIDTH * FIELD_HEIGHT) as usize, manager.pieces.len());
-        for i in 0..(FIELD_WIDTH * FIELD_HEIGHT - 1) {
-            assert!(manager.pieces[i as usize].is_some());
-            assert_eq!(i, manager.pieces[i as usize].unwrap().value());
-        }
-
-        assert!(manager.pieces[(FIELD_WIDTH * FIELD_HEIGHT) as usize - 1].is_none());
-
-        let transformed = manager.transform();
-
-        assert!(transformed.len() > 0);
-        assert_eq!(FIELD_HEIGHT as usize, transformed.len());
-        for y in 0..FIELD_HEIGHT {
-            assert_eq!(FIELD_WIDTH as usize, transformed[y as usize].len());
-            for x in 0..FIELD_WIDTH {
-                let i = FIELD_HEIGHT * y + x;
-                let e = manager.pieces[i as usize];
-                let a = transformed[x as usize][y as usize];
-                assert_eq!(e.is_some(), a.is_some());
-            }
-        }
-    }
 
     #[test]
     fn test_add_with_overflowing() {
@@ -252,61 +277,13 @@ mod tests {
     }
 
     #[test]
-    fn test_make_pos_from_index() {
-        let pos = Board::make_pos_from_index(0);
-        assert_eq!(0, pos.x());
-        assert_eq!(0, pos.y());
-        assert_eq!(0, pos.index());
-
-        let pos = Board::make_pos_from_index(1);
-        assert_eq!(1, pos.x());
-        assert_eq!(0, pos.y());
-        assert_eq!(1, pos.index());
-
-        let pos = Board::make_pos_from_index(3);
-        assert_eq!(3, pos.x());
-        assert_eq!(0, pos.y());
-        assert_eq!(3, pos.index());
-
-        let pos = Board::make_pos_from_index(4);
-        assert_eq!(0, pos.x());
-        assert_eq!(1, pos.y());
-        assert_eq!(4, pos.index());
-
-        let pos = Board::make_pos_from_index(5);
-        assert_eq!(1, pos.x());
-        assert_eq!(1, pos.y());
-        assert_eq!(5, pos.index());
-
-        let pos = Board::make_pos_from_index(7);
-        assert_eq!(3, pos.x());
-        assert_eq!(1, pos.y());
-        assert_eq!(7, pos.index());
-
-        let pos = Board::make_pos_from_index(8);
-        assert_eq!(0, pos.x());
-        assert_eq!(2, pos.y());
-        assert_eq!(8, pos.index());
-
-        let pos = Board::make_pos_from_index(9);
-        assert_eq!(1, pos.x());
-        assert_eq!(2, pos.y());
-        assert_eq!(9, pos.index());
-
-        let pos = Board::make_pos_from_index(10);
-        assert_eq!(2, pos.x());
-        assert_eq!(2, pos.y());
-        assert_eq!(10, pos.index());
-    }
-
-    #[test]
     fn test_move() {
         let mut manager = Board::new();
 
         let actual = manager.get_none_pos();
-        assert_eq!(FIELD_WIDTH * FIELD_HEIGHT - 1, actual.index);
-        assert_eq!(FIELD_WIDTH - 1, actual.x);
-        assert_eq!(FIELD_HEIGHT - 1, actual.y);
+        assert_eq!(BOARD_WIDTH * BOARD_HEIGHT - 1, actual.to_index());
+        assert_eq!(BOARD_WIDTH - 1, actual.x);
+        assert_eq!(BOARD_HEIGHT - 1, actual.y);
 
         // right
         {
@@ -314,14 +291,14 @@ mod tests {
 
             // none pos
             let actual = manager.get_none_pos();
-            assert_eq!(FIELD_WIDTH * FIELD_HEIGHT - 1 - 1, actual.index);
-            assert_eq!(FIELD_WIDTH - 2, actual.x);
-            assert_eq!(FIELD_HEIGHT - 1, actual.y);
+            assert_eq!(BOARD_WIDTH * BOARD_HEIGHT - 1 - 1, actual.to_index());
+            assert_eq!(BOARD_WIDTH - 2, actual.x);
+            assert_eq!(BOARD_HEIGHT - 1, actual.y);
 
-            // piece pos
-            let x = FIELD_WIDTH - 1;
-            let y = FIELD_HEIGHT - 1;
-            let actual = manager.get_piece_by_pos(x, y);
+            // tile pos
+            let x = BOARD_WIDTH - 1;
+            let y = BOARD_HEIGHT - 1;
+            let actual = manager.get_tile_by_pos(x, y);
             assert!(actual.is_some());
             assert_eq!(14, actual.unwrap().value);
         }
@@ -332,14 +309,15 @@ mod tests {
 
             // none pos
             let actual = manager.get_none_pos();
-            assert_eq!(FIELD_WIDTH * (FIELD_HEIGHT - 1) - 1 - 1, actual.index);
-            assert_eq!(FIELD_WIDTH - 2, actual.x);
-            assert_eq!(FIELD_HEIGHT - 2, actual.y);
 
-            // piece pos
-            let x = FIELD_WIDTH - 2;
-            let y = FIELD_HEIGHT - 1;
-            let actual = manager.get_piece_by_pos(x, y);
+            assert_eq!(BOARD_WIDTH * (BOARD_HEIGHT - 1) - 1 - 1, actual.to_index());
+            assert_eq!(BOARD_WIDTH - 2, actual.x);
+            assert_eq!(BOARD_HEIGHT - 2, actual.y);
+
+            // tile pos
+            let x = BOARD_WIDTH - 2;
+            let y = BOARD_HEIGHT - 1;
+            let actual = manager.get_tile_by_pos(x, y);
             assert!(actual.is_some());
             assert_eq!(10, actual.unwrap().value);
         }
@@ -350,14 +328,14 @@ mod tests {
 
             // none pos
             let actual = manager.get_none_pos();
-            assert_eq!(FIELD_WIDTH * (FIELD_HEIGHT - 1) - 1, actual.index);
-            assert_eq!(FIELD_WIDTH - 1, actual.x);
-            assert_eq!(FIELD_HEIGHT - 2, actual.y);
+            assert_eq!(BOARD_WIDTH * (BOARD_HEIGHT - 1) - 1, actual.to_index());
+            assert_eq!(BOARD_WIDTH - 1, actual.x);
+            assert_eq!(BOARD_HEIGHT - 2, actual.y);
 
-            // piece pos
-            let x = FIELD_WIDTH - 1 - 1;
-            let y = FIELD_HEIGHT - 1 - 1;
-            let actual = manager.get_piece_by_pos(x, y);
+            // tile pos
+            let x = BOARD_WIDTH - 1 - 1;
+            let y = BOARD_HEIGHT - 1 - 1;
+            let actual = manager.get_tile_by_pos(x, y);
             assert!(actual.is_some());
             assert_eq!(11, actual.unwrap().value);
         }
@@ -368,47 +346,16 @@ mod tests {
 
             // none pos
             let actual = manager.get_none_pos();
-            assert_eq!(FIELD_WIDTH * FIELD_HEIGHT - 1, actual.index);
-            assert_eq!(FIELD_WIDTH - 1, actual.x);
-            assert_eq!(FIELD_HEIGHT - 1, actual.y);
+            assert_eq!(BOARD_WIDTH * BOARD_HEIGHT - 1, actual.to_index());
+            assert_eq!(BOARD_WIDTH - 1, actual.x);
+            assert_eq!(BOARD_HEIGHT - 1, actual.y);
 
-            // piece pos
-            let x = FIELD_WIDTH - 1;
-            let y = FIELD_HEIGHT - 1 - 1;
-            let actual = manager.get_piece_by_pos(x, y);
+            // tile pos
+            let x = BOARD_WIDTH - 1;
+            let y = BOARD_HEIGHT - 1 - 1;
+            let actual = manager.get_tile_by_pos(x, y);
             assert!(actual.is_some());
             assert_eq!(14, actual.unwrap().value);
-        }
-
-        {
-            let expected = [
-                [Some(0), Some(1), Some(2), Some(3)],
-                [Some(4), Some(5), Some(6), Some(7)],
-                [Some(8), Some(9), Some(11), Some(14)],
-                [Some(12), Some(13), Some(10), None],
-            ];
-            let actual = manager.transform();
-
-            assert_eq!(FIELD_HEIGHT as usize, actual.len());
-            for y in 0..FIELD_HEIGHT {
-                for x in 0..FIELD_WIDTH {
-                    let e = expected[x as usize][y as usize];
-                    let a = actual[x as usize][y as usize];
-                    assert_eq!(e.is_some(), a.is_some());
-                }
-            }
-
-            for i in 0..(FIELD_HEIGHT - 1) {
-                for j in 0..(FIELD_WIDTH - 1) {
-                    let e = expected[i as usize][j as usize];
-                    let a = actual[i as usize][j as usize];
-                    assert_eq!(e.unwrap(), a.unwrap().value);
-                }
-            }
-
-            let e = expected[FIELD_WIDTH as usize - 1][FIELD_HEIGHT as usize - 1];
-            let a = actual[FIELD_WIDTH as usize - 1][FIELD_HEIGHT as usize - 1];
-            assert_eq!(e.is_none(), a.is_none());
         }
     }
 }
