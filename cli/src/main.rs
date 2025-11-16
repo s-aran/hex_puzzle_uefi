@@ -11,11 +11,11 @@ use std::io::{self, stdout};
 
 use puzzle_core::{BOARD_HEIGHT, BOARD_WIDTH, Game, Randomize};
 
-struct RandomizerImpl {
+struct Random {
     rng: rand::rngs::ThreadRng,
 }
 
-impl Randomize for RandomizerImpl {
+impl Randomize for Random {
     fn new() -> Self {
         Self { rng: rand::rng() }
     }
@@ -25,7 +25,7 @@ impl Randomize for RandomizerImpl {
     }
 }
 
-type TuiGame = Game<RandomizerImpl>;
+type TuiGame = Game<Random>;
 
 fn main() -> anyhow::Result<()> {
     let mut game = TuiGame::new();
