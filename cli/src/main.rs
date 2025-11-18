@@ -16,20 +16,23 @@ struct PuzzleRandom {
 }
 
 impl Randomize for PuzzleRandom {
-    fn new() -> Self {
-        Self { rng: rand::rng() }
+    type Error = ();    // 失敗しないので考慮しない
+
+    fn new() -> Result<Self, Self::Error> {
+        Ok(Self { rng: rand::rng() })
     }
 
     fn generate(&mut self) -> u8 {
         self.rng.random()
     }
+    
 }
 
 // 長いので型エイリアスを用意
 type TuiGame = Game<PuzzleRandom>;
 
 fn main() -> anyhow::Result<()> {
-    let mut game = TuiGame::new();
+    let mut game = TuiGame::new().unwrap();
     game.new_game();
 
     // 端末セットアップ

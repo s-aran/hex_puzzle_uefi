@@ -1,7 +1,11 @@
 #![no_std]
 
 pub trait Randomize {
-    fn new() -> Self;
+    type Error;
+
+    fn new() -> Result<Self, Self::Error>
+    where
+        Self: Sized;
     fn generate(&mut self) -> u8;
 }
 
@@ -145,15 +149,12 @@ where
     ];
     const INITIAL_LAST_DIRECTION_INDEX: u8 = 1; // 最終入力が to_down だったことにする
 
-    pub fn new() -> Self {
-        let board = Board::new();
-        let random = T::new();
-
-        Self {
-            board,
-            random,
+    pub fn new() -> Result<Self, T::Error> {
+        Ok(Self {
+            board: Board::new(),
+            random: T::new()?,
             last_direction_index: Self::INITIAL_LAST_DIRECTION_INDEX,
-        }
+        })
     }
 
     pub fn board(&self) -> &Board {

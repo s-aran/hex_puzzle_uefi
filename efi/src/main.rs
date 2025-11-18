@@ -2,8 +2,8 @@
 #![no_main]
 
 use core::{mem, slice};
+use puzzle_core::{Game, Randomize};
 use rgb::RGB8;
-use rgb::alt::BGR8;
 use uefi::boot;
 use uefi::boot::ScopedProtocol;
 use uefi::prelude::*;
@@ -12,6 +12,37 @@ use uefi::proto::rng::Rng;
 
 // ピースに表示する文字の画像 (8bppグレースケール)
 static DIGITS_BMP8: &[u8] = include_bytes!("../../assets/pieces.bmp");
+
+struct UefiRandom {
+    scoped_rng: ScopedProtocol<Rng>,
+}
+
+impl Randomize for UefiRandom {
+    type Error = uefi::Error;
+
+    fn new() -> Result<Self, Self::Error> {
+        let h_rng = match boot::get_handle_for_protocol::<Rng>() {
+            Ok(h) => h,
+            Err(e) => return Err(e),
+        };
+
+        let scoped_rng = match boot::open_protocol_exclusive::<Rng>(h_rng) {
+            Ok(p) => p,
+            Err(e) => return Err(e),
+        };
+
+        Ok(Self { scoped_rng })
+    }
+
+    fn generate(&mut self) -> u8 {
+        let mut buf = [0u8; 1];
+        let _ = self
+            .scoped_rng
+            .get_rng(None, &mut buf)
+            .expect("RNG get_rng() failed");
+        buf[0]
+    }
+}
 
 pub(crate) struct Brush {
     color: RGB8,
@@ -100,8 +131,6 @@ impl FrameCtx {
 
 #[entry]
 fn main() -> Status {
-    // （任意）panic表示やロガー等を使うなら helpers::init() を最初に
-    // ※ featuresに "panic_handler"/"logger" などを入れている場合に有効
     let _ = uefi::helpers::init();
 
     // GraphicsOutput を開く（推奨の新API）
@@ -114,26 +143,16 @@ fn main() -> Status {
         Err(e) => return e.status(),
     };
 
-    let h_rng = match boot::get_handle_for_protocol::<Rng>() {
-        Ok(h) => h,
-        Err(e) => return e.status(),
+    let mut game = match Game::<UefiRandom>::new() {
+        Ok(r) => r,
+        Err(s) => return s.status(),
     };
 
-    let mut rng_scoped = match boot::open_protocol_exclusive::<Rng>(h_rng) {
-        Ok(p) => p,
-        Err(e) => return e.status(),
-    };
+    game.shuffle();
 
-    let mut buf = [0u8; 16];
-    let p = rng_scoped.get_mut().expect("get_rng() failed");
-    if let Err(e) = p.get_rng(None, &mut buf) {
-        uefi::println!("RNG get_rng() error: {:?}", e);
-        return e.status();
-    }
+    let digit = 12;
 
-    let digit = (buf[0] % 16) as usize + 1; // 1..=16
-
-    uefi::println!("Drawing digit {}", digit);
+    // uefi::println!("Drawing digit {}", digit);
 
     // 画面情報
     let info = gop.current_mode_info();
