@@ -16,7 +16,7 @@ struct PuzzleRandom {
 }
 
 impl Randomize for PuzzleRandom {
-    type Error = ();    // 失敗しないので考慮しない
+    type Error = (); // 失敗しないので考慮しない
 
     fn new() -> Result<Self, Self::Error> {
         Ok(Self { rng: rand::rng() })
@@ -25,7 +25,6 @@ impl Randomize for PuzzleRandom {
     fn generate(&mut self) -> u8 {
         self.rng.random()
     }
-    
 }
 
 // 長いので型エイリアスを用意
@@ -121,8 +120,8 @@ fn render(f: &mut Frame, game: &TuiGame) {
         .height
         .saturating_sub(tile_height + OUTER_PADDING_HEIGHT * 2);
     let outer_rect = Rect {
-        x: area.x + fx.div_euclid(2),
-        y: area.y + fy.div_euclid(2),
+        x: area.x + fx / 2,
+        y: area.y + fy / 2,
         width: tile_width + OUTER_PADDING_WIDTH * 2,
         height: tile_height + OUTER_PADDING_HEIGHT * 2,
     };
@@ -138,8 +137,8 @@ fn render(f: &mut Frame, game: &TuiGame) {
     f.render_widget(outer, outer_rect);
 
     // 画面中央にグリッド用Rectを配置
-    let x = area.x + area.width.saturating_sub(tile_width).div_euclid(2);
-    let y = area.y + area.height.saturating_sub(tile_height).div_euclid(2);
+    let x = area.x + area.width.saturating_sub(tile_width) / 2;
+    let y = area.y + area.height.saturating_sub(tile_height) / 2;
     let grid = Rect {
         x,
         y,
@@ -176,7 +175,7 @@ fn render(f: &mut Frame, game: &TuiGame) {
                 let paragraph = Paragraph::new(label).alignment(Alignment::Center);
 
                 // 垂直中央の行 (高さ: 1) を作ってそこにラベルを描画
-                let center_y = inner.y + inner.height.saturating_sub(1).div_euclid(2);
+                let center_y = inner.y + inner.height.saturating_sub(1) / 2;
                 let label_area = Rect {
                     x: inner.x,
                     y: center_y,

@@ -1,9 +1,11 @@
 #![no_std]
 #![no_main]
 
+use core::marker::PhantomData;
 use core::{mem, slice};
 use puzzle_core::{Game, Randomize};
 use rgb::RGB8;
+use rgb::alt::BGR8;
 use uefi::boot;
 use uefi::boot::ScopedProtocol;
 use uefi::prelude::*;
@@ -44,6 +46,40 @@ impl Randomize for UefiRandom {
     }
 }
 
+trait PixelOrder {
+    fn from_rgb(r: u8, g: u8, b: u8) -> RGB8;
+
+    fn encode(rgb8: RGB8) -> (u8, u8, u8, u8);
+}
+
+struct RgbOrder;
+
+impl PixelOrder for RgbOrder {
+    #[inline]
+    fn from_rgb(r: u8, g: u8, b: u8) -> RGB8 {
+        RGB8::new(r, g, b)
+    }
+
+    #[inline]
+    fn encode(rgb8: RGB8) -> (u8, u8, u8, u8) {
+        (rgb8.r, rgb8.g, rgb8.b, 0)
+    }
+}
+
+struct BgrOrder;
+
+impl PixelOrder for BgrOrder {
+    #[inline]
+    fn from_rgb(r: u8, g: u8, b: u8) -> RGB8 {
+        BGR8::new_bgr(b, g, r).into()
+    }
+
+    #[inline]
+    fn encode(rgb8: RGB8) -> (u8, u8, u8, u8) {
+        (rgb8.b, rgb8.g, rgb8.r, 0)
+    }
+}
+
 pub(crate) struct Brush {
     color: RGB8,
 }
@@ -57,6 +93,89 @@ impl Brush {
 impl Default for Brush {
     fn default() -> Self {
         Self::new(RGB8::new(0, 0, 0))
+    }
+}
+
+trait GraphicCtx<T>
+where
+    T: PixelOrder,
+{
+    fn width(&self) -> usize;
+    fn height(&self) -> usize;
+
+    fn get_raw_buffer(&self) -> &[u8];
+    fn get_raw_buffer_mut(&mut self) -> &mut [u8];
+
+    fn get_pixel(&self, x: usize, y: usize) -> RGB8;
+    fn set_pixel(&mut self, x: usize, y: usize, color: RGB8);
+
+    fn clear(&mut self, color: RGB8);
+}
+
+pub(crate) struct GopCtx<T>
+where
+    T: PixelOrder,
+{
+    fb: &'static mut [u8],
+    stride: usize,
+    _marker: PhantomData<T>, // T を維持するマーカー
+}
+
+impl<T> GopCtx<T>
+where
+    T: PixelOrder,
+{
+    pub fn new_from_gop(gop: &mut ScopedProtocol<GraphicsOutput>) -> Self {
+        let info = gop.current_mode_info();
+        let stride = info.stride() as usize;
+        let fb = unsafe {
+            slice::from_raw_parts_mut(gop.frame_buffer().as_mut_ptr(), gop.frame_buffer().size())
+        };
+
+        Self {
+            fb,
+            stride,
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<T> GraphicCtx<T> for GopCtx<T>
+where
+    T: PixelOrder,
+{
+    fn width(&self) -> usize {
+        self.stride / 4
+    }
+
+    fn height(&self) -> usize {
+        self.fb.len() / self.stride / 4
+    }
+
+    fn get_raw_buffer(&self) -> &[u8] {
+        &self.fb
+    }
+
+    fn get_raw_buffer_mut(&mut self) -> &mut [u8] {
+        &mut self.fb
+    }
+
+    fn get_pixel(&self, x: usize, y: usize) -> RGB8 {
+        self.fb
+            .get(y * self.stride + x * 4..y * self.stride + x * 4 + 3)
+            .map(|px| {
+                let (c0, c1, c2) = (px[0], px[1], px[2]);
+                T::from_rgb(c0, c1, c2)
+            })
+            .unwrap_or(RGB8::new(0, 0, 0))
+    }
+
+    fn set_pixel(&mut self, x: usize, y: usize, color: RGB8) {
+        todo!()
+    }
+
+    fn clear(&mut self, color: RGB8) {
+        todo!()
     }
 }
 
@@ -126,6 +245,19 @@ impl FrameCtx {
                 self.set_pixel(x, y);
             }
         }
+    }
+
+    pub fn bitblt(
+        &mut self,
+        x: usize,
+        y: usize,
+        data_width: usize,
+        data_height: usize,
+        src: &FrameCtx,
+        src_x: usize,
+        src_y: usize,
+    ) {
+        //
     }
 }
 
