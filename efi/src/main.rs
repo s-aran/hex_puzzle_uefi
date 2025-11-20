@@ -4,8 +4,8 @@
 use core::marker::PhantomData;
 use core::{mem, slice};
 use puzzle_core::{Game, Randomize};
-use rgb::RGB8;
 use rgb::alt::BGR8;
+use rgb::RGB8;
 use uefi::boot;
 use uefi::boot::ScopedProtocol;
 use uefi::prelude::*;
@@ -48,8 +48,9 @@ impl Randomize for UefiRandom {
 
 trait PixelOrder {
     fn from_rgb(r: u8, g: u8, b: u8) -> RGB8;
+    fn from_u32(rgb_: u32) -> RGB8;
 
-    fn encode(rgb8: RGB8) -> (u8, u8, u8, u8);
+    fn to_rgb4(rgb8: RGB8) -> (u8, u8, u8, u8);
 }
 
 struct RgbOrder;
@@ -61,7 +62,15 @@ impl PixelOrder for RgbOrder {
     }
 
     #[inline]
-    fn encode(rgb8: RGB8) -> (u8, u8, u8, u8) {
+    fn from_u32(rgb_: u32) -> RGB8 {
+        let r = (0xFF & rgb_) as u8;
+        let g = ((0xFF00 & rgb_) >> 8) as u8;
+        let b = ((0xFF0000 & rgb_) >> 16) as u8;
+        Self::from_rgb(r, g, b)
+    }
+
+    #[inline]
+    fn to_rgb4(rgb8: RGB8) -> (u8, u8, u8, u8) {
         (rgb8.r, rgb8.g, rgb8.b, 0)
     }
 }
@@ -75,7 +84,15 @@ impl PixelOrder for BgrOrder {
     }
 
     #[inline]
-    fn encode(rgb8: RGB8) -> (u8, u8, u8, u8) {
+    fn from_u32(rgb_: u32) -> RGB8 {
+        let b = (0xFF & rgb_) as u8;
+        let g = ((0xFF00 & rgb_) >> 8) as u8;
+        let r = ((0xFF0000 & rgb_) >> 16) as u8;
+        Self::from_rgb(r, g, b)
+    }
+
+    #[inline]
+    fn to_rgb4(rgb8: RGB8) -> (u8, u8, u8, u8) {
         (rgb8.b, rgb8.g, rgb8.r, 0)
     }
 }
@@ -161,13 +178,12 @@ where
     }
 
     fn get_pixel(&self, x: usize, y: usize) -> RGB8 {
-        self.fb
-            .get(y * self.stride + x * 4..y * self.stride + x * 4 + 3)
-            .map(|px| {
-                let (c0, c1, c2) = (px[0], px[1], px[2]);
-                T::from_rgb(c0, c1, c2)
-            })
-            .unwrap_or(RGB8::new(0, 0, 0))
+        let pixel_index = y * self.stride + y;
+        let bytes_index = pixel_index * 4;
+
+        let color = unsafe { *(self.fb.as_ptr() + bytes_index) as *const u32 };
+
+        T::from_u32(color)
     }
 
     fn set_pixel(&mut self, x: usize, y: usize, color: RGB8) {
@@ -374,7 +390,7 @@ fn parse_bmp8(data: &[u8]) -> Option<Bmp8<'_>> {
     const BITMAP_FILE_HEADER_BF_OFF_BITS: usize = 2 + 4 + 2 + 2; // 10
     const BITMAP_FILE_HEADER_SIZE: usize =
         BITMAP_FILE_HEADER_BF_OFF_BITS + u32::BITS.div_ceil(8) as usize; // 14
-    // Windows DIB ヘッダは BITMAPINFOHEADER（40）を前提とする
+                                                                         // Windows DIB ヘッダは BITMAPINFOHEADER（40）を前提とする
     const BITMAP_INFO_HEADER_SIZE: usize = 40;
 
     let pixel_offset = rd_u32(data, BITMAP_FILE_HEADER_BF_OFF_BITS) as usize;
