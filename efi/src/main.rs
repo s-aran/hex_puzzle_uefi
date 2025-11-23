@@ -427,7 +427,7 @@ fn render<T: PixelOrder>(gop: &mut ScopedProtocol<GraphicsOutput>) {
     // let gy = tile_y + (tile_h - sh_cell) / 2;
 
     // 合成（黒背景・白文字素材なら invert_gray=false）
-    blit_glyph_bmp8_gray_as_alpha_region_noclip::<GopCtx<T>, T>(
+    bitblt_bmp8_with_alpha::<GopCtx<T>, T>(
         &mut ctx,
         10,
         20,
@@ -570,120 +570,56 @@ impl<'a> Bmp8<'a> {
     }
 }
 
-/// 8bpp（パレット）BMPの一部分（サブレクト）を、グレー値=αとして前景色でSRC-over合成（ノークリップ高速版）
-/// - fb_stride_px: 1行のピクセル数（bytes ではなく pixels）。= info.stride()
-/// - bgr_order: PixelFormat::Bgr なら true（OVMFはだいたいtrue）
-/// - (src_x,src_y,src_w,src_h): BMP 内の切り出し矩形（トップダウンは内部で面倒見る）
-/// - (dst_x,dst_y): 画面上の描画位置（非負）
-/// - alpha_min/alpha_max: 端カット（例: 8 / 255）
-/// - invert_gray: 白背景・黒文字の素材なら true、黒背景・白文字なら false
 #[inline]
-fn blit_glyph_bmp8_gray_as_alpha_region_noclip<Ctx: GraphicCtx<T>, T: PixelOrder>(
+fn calc_alpha(color: i32, dest: i32, alpha: i32) -> u8 {
+    ((color * alpha + dest * (255 - alpha) + 127) / 255) as u8
+}
+
+#[inline]
+fn bitblt_bmp8_with_alpha<Ctx: GraphicCtx<T>, T: PixelOrder>(
     ctx: &mut Ctx,
     x: usize,
     y: usize,
     width: usize,
     height: usize,
-    src_bmp: Bmp8,
+    src_top_down_bmp: Bmp8,
     src_x: usize,
     src_y: usize,
     color: RGB8,
 ) {
-    let dst_bpp = ctx.bytes_per_pixel();
-    debug_assert!(dst_bpp == 4); // 32bpp 前提
-
-    let dst_width = ctx.width();
-    let dst_buf = ctx.raw_buffer_mut();
-
-    let src_buf = src_bmp.raw_buffer();
-    let src_stride = src_bmp.stride();
-
-    // 前景色は論理 RGB のまま使う
-    let fg_r = color.r as u32;
-    let fg_g = color.g as u32;
-    let fg_b = color.b as u32;
-
     for row in 0..height {
-        let src_row = height - 1 - (src_y + row);
-        let dst_row = y + row;
+        let src_row = src_top_down_bmp.height() - 1 - (src_y + row);
+        let dest_row = y + row;
 
-        // src: 8bpp
-        let src_line_offset = src_row * src_stride + src_x;
-
-        // dst: 32bpp
-        let dst_line_offset_bytes = (dst_row * dst_width + x) * dst_bpp;
+        let src_y_offset = src_row * src_top_down_bmp.stride() + src_x;
+        let dest_y_offset = (dest_row * ctx.width() + x) * ctx.bytes_per_pixel();
 
         for col in 0..width {
-            let alpha = src_buf[src_line_offset + col] as u32;
-
-            // 黒 (0) は完全透明
+            let alpha = src_top_down_bmp.raw_buffer()[src_y_offset + col];
             if alpha == 0 {
-                continue;
+                continue;   // 出力そのまま
             }
 
-            let inv_alpha = 255 - alpha;
-            let dst_pixel_offset_bytes = dst_line_offset_bytes + col * dst_bpp;
+            let dest_bytes_offset = dest_y_offset + col * ctx.bytes_per_pixel();
+            let dest_ptr =
+                unsafe { ctx.raw_buffer_mut().as_mut_ptr().add(dest_bytes_offset) as *mut u32 };
 
-            let dst_ptr = unsafe { dst_buf.as_mut_ptr().add(dst_pixel_offset_bytes) as *mut u32 };
+            let out = if alpha < 255 {
+                let dest_u32 = unsafe { ptr::read_unaligned(dest_ptr) };
+                let dest_rgb = T::from_u32(dest_u32);
 
-            // dst を PixelOrder 経由で論理 RGB に戻す
-            let dst_u32 = unsafe { ptr::read_unaligned(dst_ptr) };
-            let dst_rgb = T::from_u32(dst_u32);
-
-            let dr = dst_rgb.r as u32;
-            let dg = dst_rgb.g as u32;
-            let db = dst_rgb.b as u32;
-
-            // out = (fg * α + dst * (255 - α)) / 255
-            let r = (fg_r * alpha + dr * inv_alpha + 127) / 255;
-            let g = (fg_g * alpha + dg * inv_alpha + 127) / 255;
-            let b = (fg_b * alpha + db * inv_alpha + 127) / 255;
-
-            let out_rgb = RGB8::new(r as u8, g as u8, b as u8);
-
-            // PixelOrder に従って物理フォーマットに変換して書き戻す
-            let out_u32 = T::to_u32(out_rgb);
+                let r = calc_alpha(color.r as i32, dest_rgb.r as i32, alpha as i32);
+                let g = calc_alpha(color.g as i32, dest_rgb.g as i32, alpha as i32);
+                let b = calc_alpha(color.b as i32, dest_rgb.b as i32, alpha as i32);
+                T::to_u32(RGB8::new(r, g, b))
+            } else {
+                T::to_u32(color)    // 入力そのまま
+            };
             unsafe {
-                ptr::write_unaligned(dst_ptr, out_u32);
+                ptr::write_unaligned(dest_ptr, out);
             }
         }
     }
-
-    // const ALPHA_MIN: u8 = u8::MIN;
-    // const ALPHA_MAX: u8 = u8::MAX;
-
-    // for row in 0..height {
-    //     let src_row = src_y + row;
-    //     let dest_row = y + row;
-
-    //     let src_row_offset = src_row * src_bmp.stride() + src_x;
-    //     let dest_row_offset = dest_row * ctx.stride() + x * ctx.bytes_per_pixel();
-
-    //     for col in 0..width {
-    //         let alpha = src_bmp.raw_buffer()[src_row_offset + col];
-
-    //         if alpha <= ALPHA_MIN {
-    //             continue;
-    //         }
-
-    //         let inverted = !alpha;
-    //         let dest_pixel_offset = dest_row_offset + col * ctx.bytes_per_pixel();
-    //         let dest_ptr =
-    //             unsafe { ctx.raw_buffer_mut().as_mut_ptr().add(dest_pixel_offset) as *mut u32 };
-
-    //         // let dest_u32 = unsafe { ptr::read_unaligned(dest_ptr) };
-    //         let dest_u32 = unsafe { *dest_ptr };
-    //         let dest_rgb = T::from_u32(dest_u32);
-
-    //         let r = (color.r * alpha + dest_rgb.r * inverted + (ALPHA_MAX >> 1)) / ALPHA_MAX;
-    //         let g = (color.g * alpha + dest_rgb.g * inverted + (ALPHA_MAX >> 1)) / ALPHA_MAX;
-    //         let b = (color.b * alpha + dest_rgb.b * inverted + (ALPHA_MAX >> 1)) / ALPHA_MAX;
-    //         let out = T::to_u32(RGB8::new(r, g, b));
-    //         unsafe {
-    //             *dest_ptr = out;
-    //         }
-    //     }
-    // }
 }
 
 /// 1..=16 のセル番号を 4x4 グリッドで (src_x,src_y,src_w,src_h) に変換
