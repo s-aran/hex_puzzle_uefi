@@ -12,8 +12,8 @@ use uefi::prelude::*;
 use uefi::proto::console::gop::{GraphicsOutput, ModeInfo, PixelFormat};
 use uefi::proto::rng::Rng;
 
-const BASE_WIDTH: usize = 640;
-const BASE_HEIGHT: usize = 480;
+const BORDER_WIDTH: usize = 36;
+const BORDER_HEIGHT: usize = 36;
 const BASE_BPP: usize = 4; // UEFI を前提とする
 
 const GLYPH_WIDTH: usize = 128;
@@ -451,41 +451,39 @@ struct RenderStuff<'a, T: PixelOrder> {
 }
 
 fn render<T: PixelOrder>(stuff: &mut RenderStuff<T>) {
+    const TOTAL_TILE_WIDTH: usize = puzzle_core::BOARD_WIDTH * TILE_WIDTH;
+    const TOTAL_TILE_HEIGHT: usize = puzzle_core::BOARD_HEIGHT * TILE_HEIGHT;
+
     let mut ctx = GopCtx::<T>::new_from_gop(stuff.gop_ctx.gop_mut());
 
-    ctx.clear(RGB8::default());
+    ctx.clear(RGB8::new(42, 53, 53));
 
-    let brush = Brush::new(RGB8::new(42, 53, 53));
+    let brush = Brush::new(RGB8::new(82, 102, 102));
     let _ = ctx.select_brush(brush);
-    ctx.draw_rectangle(100, 200, 300, 400);
-    // ctx.draw_rectangle(0, 0, ctx.width(), ctx.height());
 
-    let brush = Brush::new(RGB8::new(162, 204, 204));
-    let _ = ctx.select_brush(brush);
-    // let _ = ctx.move_to(tile_x, tile_y);
-    // ctx.draw_rectangle(tile_w, tile_h);
+    let half_view_width = ctx.width() / 2;
+    let half_view_height = ctx.height() / 2;
 
-    // タイル塗り
-    // fill_rect(
-    //     &mut fb, stride, bgr_order, tile_x, tile_y, tile_w, tile_h, 162, 204, 204,
-    // );
+    let board_offset_x = half_view_width - (TOTAL_TILE_WIDTH + BORDER_WIDTH * 2) / 2;
+    let board_offset_y = half_view_height - (TOTAL_TILE_HEIGHT + BORDER_HEIGHT * 2) / 2;
 
-    // スプライト読み込み（8bppグレーBMP）
+    ctx.draw_rectangle(
+        board_offset_x,
+        board_offset_y,
+        TOTAL_TILE_WIDTH + BORDER_WIDTH * 2,
+        TOTAL_TILE_HEIGHT + BORDER_HEIGHT * 2,
+    );
 
-    // 例：数字「12」を取り出す（1..=16）
-    // let (sx, sy, sw_cell, sh_cell) = sprite_cell_4x4(bmp.w, bmp.h, digit);
-
-    // 196x196 のタイル中央に 193x193 のセルを置くので 1～2px 余る → 中央寄せ
-    // let gx = tile_x + (tile_w - sw_cell) / 2;
-    // let gy = tile_y + (tile_h - sh_cell) / 2;
+    let tile_offset_x = half_view_width - TOTAL_TILE_WIDTH / 2;
+    let tile_offset_y = half_view_height - TOTAL_TILE_HEIGHT / 2;
 
     for row in 0..puzzle_core::BOARD_HEIGHT {
         for col in 0..puzzle_core::BOARD_WIDTH {
             let index = row * puzzle_core::BOARD_WIDTH + col;
             let tile_ctx = &stuff.tile_ctx_array[index];
 
-            let tile_x = col * TILE_WIDTH;
-            let tile_y = row * TILE_HEIGHT;
+            let tile_x = tile_offset_x + col * TILE_WIDTH;
+            let tile_y = tile_offset_y + row * TILE_HEIGHT;
 
             ctx.bitblt(tile_x, tile_y, TILE_WIDTH, TILE_HEIGHT, tile_ctx, 0, 0);
         }
@@ -570,8 +568,8 @@ fn main() -> Status {
 struct Bmp8<'a> {
     width: usize,
     height: usize,
-    row_bytes: usize,  // 4バイト境界パディング込み
-    data: &'a [u8], // 画素インデックス
+    row_bytes: usize, // 4バイト境界パディング込み
+    data: &'a [u8],   // 画素インデックス
 }
 
 impl<'a> Bmp8<'a> {
