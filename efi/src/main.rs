@@ -2,9 +2,8 @@
 #![no_main]
 
 use core::marker::PhantomData;
-use core::ops::Not;
 use core::{mem, panic, ptr, slice};
-use puzzle_core::Randomize;
+use puzzle_core::{Game, Randomize};
 use rgb::RGB8;
 use rgb::alt::BGR8;
 use uefi::boot;
@@ -23,6 +22,8 @@ const TILE_WIDTH: usize = GLYPH_WIDTH;
 const TILE_HEIGHT: usize = GLYPH_HEIGHT;
 const TILE_BUFFER_SIZE: usize = TILE_WIDTH * TILE_HEIGHT * BASE_BPP;
 const BOARD_BUFFER_SIZE: usize = TILE_BUFFER_SIZE * (puzzle_core::TILES);
+
+type UefiGame = Game<UefiRandom>;
 
 // ピースに表示する文字の画像 (8bppグレースケール)
 static DIGITS_BMP8: &[u8] = include_bytes!("../../assets/pieces.bmp");
@@ -121,12 +122,13 @@ impl PixelOrder for BgrOrder {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Copy, Clone)]
 pub(crate) struct Point {
     x: usize,
     y: usize,
 }
 
+#[derive(Copy, Clone)]
 pub(crate) struct Brush {
     color: Option<RGB8>,
 }
@@ -147,6 +149,7 @@ impl Default for Brush {
     }
 }
 
+#[derive(Copy, Clone)]
 struct CtxInfo {
     pub width: usize,
     pub height: usize,
@@ -172,6 +175,26 @@ impl CtxInfo {
     }
 }
 
+#[inline]
+fn calc_alpha(color: i32, dest: i32, alpha: i32) -> u8 {
+    const HALF: i32 = 1 << (u8::BITS - 1);
+    let v = color * alpha + dest * (u8::MAX as i32 - alpha);
+    let s = v + HALF;
+    ((s + (s >> u8::BITS)) >> u8::BITS) as u8
+}
+
+#[inline]
+fn get_glyph_by_index(bmp: &Bmp8, index: usize) -> (usize, usize, usize, usize) {
+    let cell_width = bmp.width() / puzzle_core::BOARD_WIDTH;
+    let cell_height = bmp.height() / puzzle_core::BOARD_HEIGHT;
+
+    let i = index - 1;
+    let cx = i % puzzle_core::BOARD_WIDTH;
+    let cy = i / puzzle_core::BOARD_WIDTH;
+
+    (cx * cell_width, cy * cell_height, cell_width, cell_height)
+}
+
 trait GraphicCtx<T: PixelOrder> {
     fn info(&self) -> &CtxInfo;
     fn info_mut(&mut self) -> &mut CtxInfo;
@@ -190,14 +213,6 @@ trait GraphicCtx<T: PixelOrder> {
 
     fn stride(&self) -> usize {
         self.info().stride
-    }
-
-    fn base_x(&self) -> usize {
-        0
-    }
-
-    fn base_y(&self) -> usize {
-        0
     }
 
     fn raw_buffer(&self) -> &[u8];
@@ -278,12 +293,61 @@ trait GraphicCtx<T: PixelOrder> {
         src_x: usize,
         src_y: usize,
     ) {
+        let bpp = self.bytes_per_pixel();
+        let row_bytes = width * bpp;
         for row in 0..height {
-            let src_offset = (src_y + row) * src.stride() + src_x;
-            let dest_offset = (y + row) * self.stride() + x;
-            let src_slice = &src.raw_buffer()[src_offset..src_offset + width];
-            let dest_slice = &mut self.raw_buffer_mut()[dest_offset..dest_offset + width];
+            let src_offset = ((src_y + row) * src.stride() + src_x) * src.bytes_per_pixel();
+            let dest_offset = ((y + row) * self.stride() + x) * bpp;
+            let src_slice = &src.raw_buffer()[src_offset..src_offset + row_bytes];
+            let dest_slice = &mut self.raw_buffer_mut()[dest_offset..dest_offset + row_bytes];
             dest_slice.copy_from_slice(src_slice);
+        }
+    }
+
+    fn bitblt_bmp8_with_alpha(
+        &mut self,
+        x: usize,
+        y: usize,
+        width: usize,
+        height: usize,
+        src_top_down_bmp: &Bmp8,
+        src_x: usize,
+        src_y: usize,
+        color: RGB8,
+    ) {
+        for row in 0..height {
+            let src_row = src_top_down_bmp.height() - 1 - (src_y + row);
+            let dest_row = y + row;
+
+            let src_y_offset = src_row * src_top_down_bmp.stride() + src_x;
+            let dest_y_offset = (dest_row * self.width() + x) * self.bytes_per_pixel();
+
+            for col in 0..width {
+                let alpha = src_top_down_bmp.raw_buffer()[src_y_offset + col];
+                if alpha == 0 {
+                    continue; // 出力そのまま
+                }
+
+                let dest_bytes_offset = dest_y_offset + col * self.bytes_per_pixel();
+                let dest_ptr = unsafe {
+                    self.raw_buffer_mut().as_mut_ptr().add(dest_bytes_offset) as *mut u32
+                };
+
+                let out = if alpha < 255 {
+                    let dest_u32 = unsafe { ptr::read_unaligned(dest_ptr) };
+                    let dest_rgb = T::from_u32(dest_u32);
+
+                    let r = calc_alpha(color.r as i32, dest_rgb.r as i32, alpha as i32);
+                    let g = calc_alpha(color.g as i32, dest_rgb.g as i32, alpha as i32);
+                    let b = calc_alpha(color.b as i32, dest_rgb.b as i32, alpha as i32);
+                    T::to_u32(RGB8::new(r, g, b))
+                } else {
+                    T::to_u32(color) // 入力そのまま
+                };
+                unsafe {
+                    ptr::write_unaligned(dest_ptr, out);
+                }
+            }
         }
     }
 }
@@ -312,6 +376,10 @@ where
             gop,
         }
     }
+
+    pub fn gop_mut(&mut self) -> &mut ScopedProtocol<GraphicsOutput> {
+        &mut self.gop
+    }
 }
 
 impl<'a, T> GraphicCtx<T> for GopCtx<'a, T>
@@ -333,25 +401,13 @@ where
     fn raw_buffer_mut(&mut self) -> &mut [u8] {
         &mut self.fb
     }
-
-    fn bitblt<Ctx: GraphicCtx<T>>(
-        &mut self,
-        x: usize,
-        y: usize,
-        width: usize,
-        height: usize,
-        src: &Ctx,
-        src_x: usize,
-        src_y: usize,
-    ) {
-        todo!("use self.gop.blt()")
-    }
 }
 
+#[derive(Copy, Clone)]
 pub(crate) struct TileCtx<T: PixelOrder> {
     buffer: *mut u8,
-    _pixel_order_marker: PhantomData<T>, // T を保持し続ける
     info: CtxInfo,
+    _pixel_order_marker: PhantomData<T>, // T を保持し続ける
 }
 
 impl<T> TileCtx<T>
@@ -361,8 +417,8 @@ where
     pub fn new_for_index(index: usize) -> Self {
         Self {
             buffer: unsafe { core::ptr::addr_of_mut!(BOARD_BUFFER[index]) as *mut u8 },
-            _pixel_order_marker: PhantomData,
             info: CtxInfo::new(TILE_WIDTH, TILE_HEIGHT, TILE_WIDTH),
+            _pixel_order_marker: PhantomData,
         }
     }
 }
@@ -379,14 +435,6 @@ where
         &mut self.info
     }
 
-    fn base_x(&self) -> usize {
-        0
-    }
-
-    fn base_y(&self) -> usize {
-        0
-    }
-
     fn raw_buffer(&self) -> &[u8] {
         unsafe { slice::from_raw_parts(self.buffer, TILE_BUFFER_SIZE) }
     }
@@ -396,8 +444,14 @@ where
     }
 }
 
-fn render<T: PixelOrder>(gop: &mut ScopedProtocol<GraphicsOutput>) {
-    let mut ctx = GopCtx::<T>::new_from_gop(gop);
+struct RenderStuff<'a, T: PixelOrder> {
+    game: UefiGame,
+    tile_ctx_array: [TileCtx<T>; puzzle_core::TILES],
+    gop_ctx: GopCtx<'a, T>,
+}
+
+fn render<T: PixelOrder>(stuff: &mut RenderStuff<T>) {
+    let mut ctx = GopCtx::<T>::new_from_gop(stuff.gop_ctx.gop_mut());
 
     ctx.clear(RGB8::default());
 
@@ -417,7 +471,6 @@ fn render<T: PixelOrder>(gop: &mut ScopedProtocol<GraphicsOutput>) {
     // );
 
     // スプライト読み込み（8bppグレーBMP）
-    let bmp = Bmp8::parse_bmp8(DIGITS_BMP8).expect("bmp8 parse failed");
 
     // 例：数字「12」を取り出す（1..=16）
     // let (sx, sy, sw_cell, sh_cell) = sprite_cell_4x4(bmp.w, bmp.h, digit);
@@ -426,18 +479,40 @@ fn render<T: PixelOrder>(gop: &mut ScopedProtocol<GraphicsOutput>) {
     // let gx = tile_x + (tile_w - sw_cell) / 2;
     // let gy = tile_y + (tile_h - sh_cell) / 2;
 
-    // 合成（黒背景・白文字素材なら invert_gray=false）
-    bitblt_bmp8_with_alpha::<GopCtx<T>, T>(
-        &mut ctx,
-        10,
-        20,
-        TILE_WIDTH,
-        TILE_HEIGHT,
-        bmp,
-        0,
-        0,
-        RGB8::new(0, 255, 0),
-    );
+    for row in 0..puzzle_core::BOARD_HEIGHT {
+        for col in 0..puzzle_core::BOARD_WIDTH {
+            let index = row * puzzle_core::BOARD_WIDTH + col;
+            let tile_ctx = &stuff.tile_ctx_array[index];
+
+            let tile_x = col * TILE_WIDTH;
+            let tile_y = row * TILE_HEIGHT;
+
+            ctx.bitblt(tile_x, tile_y, TILE_WIDTH, TILE_HEIGHT, tile_ctx, 0, 0);
+        }
+    }
+}
+
+fn init_tiles<T: PixelOrder>(bmp: &Bmp8) -> [TileCtx<T>; puzzle_core::TILES] {
+    let mut array = [const { None }; puzzle_core::TILES];
+
+    for i in 0..puzzle_core::TILES {
+        let mut ctx = TileCtx::<T>::new_for_index(i);
+        let (sx, sy, sw_cell, sh_cell) = get_glyph_by_index(bmp, i + 1);
+        ctx.clear(RGB8::new(162, 204, 204));
+        ctx.bitblt_bmp8_with_alpha(
+            0,
+            0,
+            sw_cell,
+            sh_cell,
+            bmp,
+            sx,
+            sy,
+            T::from_rgb(255, 255, 255),
+        );
+        array[i] = Some(ctx);
+    }
+
+    array.map(|x| x.unwrap())
 }
 
 #[entry]
@@ -453,32 +528,39 @@ fn main() -> Status {
         Err(e) => return e.status(),
     };
 
-    // let mut game = match Game::<UefiRandom>::new() {
-    //     Ok(r) => r,
-    //     Err(s) => return s.status(),
-    // };
-
+    let mut game = match UefiGame::new() {
+        Ok(r) => r,
+        Err(s) => return s.status(),
+    };
     // game.shuffle();
 
     let digit = 12;
 
     // uefi::println!("Drawing digit {}", digit);
 
+    let bmp = Bmp8::parse_bmp8(DIGITS_BMP8).expect("bmp8 parse failed");
+
     // 画面情報
     let info = gop.current_mode_info();
-    let (screen_width, screen_height) = info.resolution();
-    let stride = info.stride() as usize;
-    let bgr_order = matches!(info.pixel_format(), PixelFormat::Bgr);
-
-    // タイル領域（例）
-    let tile_x = 0usize;
-    let tile_y = 0usize;
-    let tile_w = 128usize;
-    let tile_h = 128usize;
-
     match info.pixel_format() {
-        PixelFormat::Rgb => render::<RgbOrder>(&mut gop),
-        PixelFormat::Bgr => render::<BgrOrder>(&mut gop),
+        PixelFormat::Rgb => {
+            type P = RgbOrder;
+            let mut a = RenderStuff {
+                game,
+                tile_ctx_array: init_tiles::<P>(&bmp),
+                gop_ctx: GopCtx::new_from_gop(&mut gop),
+            };
+            render::<P>(&mut a);
+        }
+        PixelFormat::Bgr => {
+            type P = BgrOrder;
+            let mut a = RenderStuff {
+                game,
+                tile_ctx_array: init_tiles::<P>(&bmp),
+                gop_ctx: GopCtx::new_from_gop(&mut gop),
+            };
+            render::<P>(&mut a);
+        }
         _ => panic!("Unsupported pixel format"),
     }
 
@@ -488,9 +570,8 @@ fn main() -> Status {
 struct Bmp8<'a> {
     width: usize,
     height: usize,
-    stride: usize,     // 4バイト境界パディング込み
-    palette: &'a [u8], // 256×BGRA
-    data: &'a [u8],    // 画素インデックス
+    stride: usize,  // 4バイト境界パディング込み
+    data: &'a [u8], // 画素インデックス
 }
 
 impl<'a> Bmp8<'a> {
@@ -564,81 +645,9 @@ impl<'a> Bmp8<'a> {
             width: width.unsigned_abs() as usize,
             height: height.unsigned_abs() as usize,
             stride: row_bytes as usize,
-            palette: &data[pal_off..pal_end],
             data: &data[pixel_offset..need],
         })
     }
-}
-
-#[inline]
-fn calc_alpha(color: i32, dest: i32, alpha: i32) -> u8 {
-    const HALF: i32 = 1 << (u8::BITS - 1);
-    let v = color * alpha + dest * (u8::MAX as i32 - alpha);
-    let s = v + HALF;
-    ((s + (s >> u8::BITS)) >> u8::BITS) as u8
-}
-
-#[inline]
-fn bitblt_bmp8_with_alpha<Ctx: GraphicCtx<T>, T: PixelOrder>(
-    ctx: &mut Ctx,
-    x: usize,
-    y: usize,
-    width: usize,
-    height: usize,
-    src_top_down_bmp: Bmp8,
-    src_x: usize,
-    src_y: usize,
-    color: RGB8,
-) {
-    for row in 0..height {
-        let src_row = src_top_down_bmp.height() - 1 - (src_y + row);
-        let dest_row = y + row;
-
-        let src_y_offset = src_row * src_top_down_bmp.stride() + src_x;
-        let dest_y_offset = (dest_row * ctx.width() + x) * ctx.bytes_per_pixel();
-
-        for col in 0..width {
-            let alpha = src_top_down_bmp.raw_buffer()[src_y_offset + col];
-            if alpha == 0 {
-                continue; // 出力そのまま
-            }
-
-            let dest_bytes_offset = dest_y_offset + col * ctx.bytes_per_pixel();
-            let dest_ptr =
-                unsafe { ctx.raw_buffer_mut().as_mut_ptr().add(dest_bytes_offset) as *mut u32 };
-
-            let out = if alpha < 255 {
-                let dest_u32 = unsafe { ptr::read_unaligned(dest_ptr) };
-                let dest_rgb = T::from_u32(dest_u32);
-
-                let r = calc_alpha(color.r as i32, dest_rgb.r as i32, alpha as i32);
-                let g = calc_alpha(color.g as i32, dest_rgb.g as i32, alpha as i32);
-                let b = calc_alpha(color.b as i32, dest_rgb.b as i32, alpha as i32);
-                T::to_u32(RGB8::new(r, g, b))
-            } else {
-                T::to_u32(color) // 入力そのまま
-            };
-            unsafe {
-                ptr::write_unaligned(dest_ptr, out);
-            }
-        }
-    }
-}
-
-/// 1..=16 のセル番号を 4x4 グリッドで (src_x,src_y,src_w,src_h) に変換
-#[inline]
-fn sprite_cell_4x4(bmp_w: usize, bmp_h: usize, index1: usize) -> (usize, usize, usize, usize) {
-    // index1: 1..=16（空白を含めるなら16を空に）
-    let cols = 4usize;
-    let rows = 4usize;
-    let cell_w = bmp_w / cols; // 772/4 = 193
-    let cell_h = bmp_h / rows;
-
-    let i = index1 - 1;
-    let cx = i % cols;
-    let cy = i / cols;
-
-    (cx * cell_w, cy * cell_h, cell_w, cell_h)
 }
 
 #[cfg(not(test))]
