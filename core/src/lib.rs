@@ -11,55 +11,54 @@ pub trait Randomize {
 
 #[derive(Copy, Clone, Debug)]
 pub struct Tile {
-    value: u8,
+    value: usize,
 }
 
 impl Tile {
-    pub fn new(value: u8) -> Self {
+    pub fn new(value: usize) -> Self {
         Self { value }
     }
 
-    pub fn value(&self) -> u8 {
+    pub fn value(&self) -> usize {
         self.value
     }
 }
 
-pub const BOARD_WIDTH: u8 = 4;
-pub const BOARD_HEIGHT: u8 = 4;
+pub const BOARD_WIDTH: usize = 4;
+pub const BOARD_HEIGHT: usize = 4;
+pub const TILES: usize = BOARD_WIDTH * BOARD_HEIGHT;
 
 #[derive(Debug)]
 pub struct Point {
-    pub x: u8,
-    pub y: u8,
+    pub x: usize,
+    pub y: usize,
 }
 
 impl Point {
-    pub fn new(x: u8, y: u8) -> Self {
+    pub fn new(x: usize, y: usize) -> Self {
         Self { x, y }
     }
 
-    pub fn new_from_index(index: u8) -> Self {
+    pub fn new_from_index(index: usize) -> Self {
         Self::new(index % BOARD_WIDTH, index / BOARD_WIDTH)
     }
 
-    pub fn to_index(&self) -> u8 {
+    pub fn to_index(&self) -> usize {
         self.y * BOARD_WIDTH + self.x
     }
 }
 
 pub struct Board {
-    tiles: [Option<Tile>; (BOARD_WIDTH * BOARD_HEIGHT) as usize],
+    tiles: [Option<Tile>; TILES],
 }
 
 impl Board {
     pub fn new() -> Self {
-        const TOTAL: u8 = BOARD_WIDTH * BOARD_HEIGHT;
-
-        let mut tiles = [None; TOTAL as usize];
-        for i in 0..(TOTAL - 1) {
-            tiles[i as usize] = Some(Tile::new(i as u8));
+        let mut tiles = [None; TILES];
+        for i in 0..(TILES - 1) {
+            tiles[i] = Some(Tile::new(i));
         }
-        tiles[(TOTAL - 1) as usize] = None;
+        tiles[TILES - 1] = None;
 
         Self { tiles }
     }
@@ -68,38 +67,37 @@ impl Board {
         self.tiles[index].as_ref()
     }
 
-    pub fn get_tile_by_pos(&self, x: u8, y: u8) -> Option<&Tile> {
+    pub fn get_tile_by_pos(&self, x: usize, y: usize) -> Option<&Tile> {
         let index = y * BOARD_WIDTH + x;
-        self.get_tile_by_index(index as usize)
+        self.get_tile_by_index(index)
     }
 
     fn get_none_pos(&self) -> Point {
-        Point::new_from_index(self.tiles.iter().position(|e| e.is_none()).unwrap() as u8)
+        Point::new_from_index(self.tiles.iter().position(|e| e.is_none()).unwrap())
     }
 
-    fn swap_tile(&mut self, from: u8, to: u8) {
-        self.tiles.swap(from as usize, to as usize);
+    fn swap_tile(&mut self, from: usize, to: usize) {
+        self.tiles.swap(from, to);
     }
 
     #[inline(always)]
-    fn checked_add_in_range(lhs: u8, rhs: i8, max: u8) -> Option<u8> {
-        // 一旦アップキャストしてオーバーフロー回避
-        let added = lhs as i16 + rhs as i16;
-        (added == added.clamp(u8::MIN as i16, max as i16)).then(|| added as u8)
+    fn checked_add_in_range(lhs: isize, rhs: i8, max: isize) -> Option<usize> {
+        let added = lhs as isize + rhs as isize;
+        (0 <= added && added <= max).then(|| added as usize)
     }
 
     fn to(&mut self, dx: i8, dy: i8) -> bool {
-        const WIDTH_MAX: u8 = BOARD_WIDTH - 1;
-        const HEIGHT_MAX: u8 = BOARD_HEIGHT - 1;
+        const MAX_WIDTH: isize = (BOARD_WIDTH - 1) as isize;
+        const MAX_HEIGHT: isize = (BOARD_HEIGHT - 1) as isize;
 
         let none_pos = self.get_none_pos();
 
-        let added_width = match Self::checked_add_in_range(none_pos.x, dx, WIDTH_MAX) {
+        let added_width = match Self::checked_add_in_range(none_pos.x as isize, dx, MAX_WIDTH) {
             Some(v) => v,
             None => return false,
         };
 
-        let added_height = match Self::checked_add_in_range(none_pos.y, dy, HEIGHT_MAX) {
+        let added_height = match Self::checked_add_in_range(none_pos.y as isize, dy, MAX_HEIGHT) {
             Some(v) => v,
             None => return false,
         };
@@ -133,7 +131,7 @@ where
 {
     board: Board,
     random: T,
-    last_direction_index: u8,
+    last_direction_index: usize,
 }
 
 impl<T> Game<T>
@@ -147,7 +145,7 @@ where
         Board::to_left,
         Board::to_right,
     ];
-    const INITIAL_LAST_DIRECTION_INDEX: u8 = 1; // 最終入力が to_down だったことにする
+    const INITIAL_LAST_DIRECTION_INDEX: usize = 1; // 最終入力が to_down だったことにする
 
     pub fn new() -> Result<Self, T::Error> {
         Ok(Self {
@@ -175,13 +173,13 @@ where
         self.shuffle();
     }
 
-    fn get_reverse_direction_index(direction_index: u8) -> u8 {
+    fn get_reverse_direction_index(direction_index: usize) -> usize {
         direction_index ^ 0x01 // 下位 1bit を XOR すると逆方向になる (up, down, left, right を前提)
     }
 
-    fn get_direction(&mut self) -> u8 {
+    fn get_direction(&mut self) -> usize {
         loop {
-            let rand = self.random.generate();
+            let rand = self.random.generate() as usize;
             let direction_index = rand & 0x03; // 下位 2bit を方向に使用
 
             // 直前の移動方向の逆でなければそのまま返す
@@ -202,23 +200,21 @@ where
     pub fn shuffle(&mut self) {
         for _ in 0..Self::SHUFFLE_COUNT {
             let direction = self.get_direction();
-            if Self::DIRECTIONS[direction as usize](&mut self.board) {
+            if Self::DIRECTIONS[direction](&mut self.board) {
                 self.last_direction_index = direction;
             }
         }
     }
 
     pub fn is_solved(&self) -> bool {
-        const TOTAL: u8 = BOARD_WIDTH * BOARD_HEIGHT;
-
         // 最後 (右下) がアキマスでなければ未解決
-        if self.board.get_none_pos().to_index() != (TOTAL - 1) {
+        if self.board.get_none_pos().to_index() != (TILES - 1) {
             return false;
         }
 
         // タイルが正しい位置にないなら未解決
-        for i in 0..(TOTAL - 1) {
-            let tile = self.board.get_tile_by_index(i as usize);
+        for i in 0..(TILES - 1) {
+            let tile = self.board.get_tile_by_index(i);
             if tile.is_none() || tile.unwrap().value() != i {
                 return false;
             }
