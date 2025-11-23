@@ -319,7 +319,7 @@ trait GraphicCtx<T: PixelOrder> {
             let src_row = src_top_down_bmp.height() - 1 - (src_y + row);
             let dest_row = y + row;
 
-            let src_y_offset = src_row * src_top_down_bmp.stride() + src_x;
+            let src_y_offset = src_row * src_top_down_bmp.row_bytes() + src_x;
             let dest_y_offset = (dest_row * self.width() + x) * self.bytes_per_pixel();
 
             for col in 0..width {
@@ -570,7 +570,7 @@ fn main() -> Status {
 struct Bmp8<'a> {
     width: usize,
     height: usize,
-    stride: usize,  // 4バイト境界パディング込み
+    row_bytes: usize,  // 4バイト境界パディング込み
     data: &'a [u8], // 画素インデックス
 }
 
@@ -586,8 +586,8 @@ impl<'a> Bmp8<'a> {
     }
 
     #[inline]
-    pub fn stride(&self) -> usize {
-        self.stride
+    pub fn row_bytes(&self) -> usize {
+        self.row_bytes
     }
 
     #[inline]
@@ -644,7 +644,7 @@ impl<'a> Bmp8<'a> {
         Some(Bmp8 {
             width: width.unsigned_abs() as usize,
             height: height.unsigned_abs() as usize,
-            stride: row_bytes as usize,
+            row_bytes: row_bytes as usize,
             data: &data[pixel_offset..need],
         })
     }
