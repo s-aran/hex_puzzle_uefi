@@ -3,7 +3,7 @@
 
 use core::marker::PhantomData;
 use core::{mem, panic, ptr, slice};
-use puzzle_core::{Game, Randomize};
+use puzzle_core::{Game, Randomize, checked_add_in_range};
 use rgb::RGB8;
 use rgb::alt::BGR8;
 use uefi::boot;
@@ -32,7 +32,8 @@ static mut BOARD_BUFFER: [[u8; BOARD_BUFFER_SIZE]; puzzle_core::TILES] =
     [[0; BOARD_BUFFER_SIZE]; puzzle_core::TILES];
 
 struct UefiRandom {
-    scoped_rng: ScopedProtocol<Rng>,
+    buf: [u8; 65_536],
+    index: usize,
 }
 
 impl Randomize for UefiRandom {
@@ -44,21 +45,25 @@ impl Randomize for UefiRandom {
             Err(e) => return Err(e),
         };
 
-        let scoped_rng = match boot::open_protocol_exclusive::<Rng>(h_rng) {
+        let mut scoped_rng = match boot::open_protocol_exclusive::<Rng>(h_rng) {
             Ok(p) => p,
             Err(e) => return Err(e),
         };
 
-        Ok(Self { scoped_rng })
+        let mut buf = [0u8; 65_536];
+        scoped_rng
+            .get_rng(None, &mut buf)
+            .expect("RNG get_rng() failed");
+        Ok(Self { buf, index: 0 })
     }
 
     fn generate(&mut self) -> u8 {
-        let mut buf = [0u8; 1];
-        let _ = self
-            .scoped_rng
-            .get_rng(None, &mut buf)
-            .expect("RNG get_rng() failed");
-        buf[0]
+        let value = self.buf[self.index];
+        self.index = match checked_add_in_range(self.index, 1, (self.buf.len() - 1) as isize) {
+            Some(v) => v,
+            None => 0,
+        };
+        value
     }
 }
 
@@ -66,18 +71,15 @@ trait PixelOrder {
     fn from_rgb(r: u8, g: u8, b: u8) -> RGB8;
     fn from_u32(rgb_: u32) -> RGB8;
 
-    fn to_rgb4(rgb8: RGB8) -> (u8, u8, u8, u8);
     fn to_u32(rgb8: RGB8) -> u32;
 }
 
 struct RgbOrder;
 impl PixelOrder for RgbOrder {
-    #[inline]
     fn from_rgb(r: u8, g: u8, b: u8) -> RGB8 {
         RGB8::new(r, g, b)
     }
 
-    #[inline]
     fn from_u32(rgb_: u32) -> RGB8 {
         let r = (0xFF & rgb_) as u8;
         let g = ((0xFF00 & rgb_) >> 8) as u8;
@@ -85,12 +87,6 @@ impl PixelOrder for RgbOrder {
         Self::from_rgb(r, g, b)
     }
 
-    #[inline]
-    fn to_rgb4(rgb8: RGB8) -> (u8, u8, u8, u8) {
-        (rgb8.r, rgb8.g, rgb8.b, 0)
-    }
-
-    #[inline]
     fn to_u32(rgb8: RGB8) -> u32 {
         ((rgb8.r as u32) << 0) | ((rgb8.g as u32) << 8) | ((rgb8.b as u32) << 16)
     }
@@ -98,12 +94,10 @@ impl PixelOrder for RgbOrder {
 
 struct BgrOrder;
 impl PixelOrder for BgrOrder {
-    #[inline]
     fn from_rgb(r: u8, g: u8, b: u8) -> RGB8 {
         BGR8::new_bgr(b, g, r).into()
     }
 
-    #[inline]
     fn from_u32(rgb_: u32) -> RGB8 {
         let b = (0xFF & rgb_) as u8;
         let g = ((0xFF00 & rgb_) >> 8) as u8;
@@ -111,21 +105,9 @@ impl PixelOrder for BgrOrder {
         Self::from_rgb(r, g, b)
     }
 
-    #[inline]
-    fn to_rgb4(rgb8: RGB8) -> (u8, u8, u8, u8) {
-        (rgb8.b, rgb8.g, rgb8.r, 0)
-    }
-
-    #[inline]
     fn to_u32(rgb8: RGB8) -> u32 {
         ((rgb8.b as u32) << 0) | ((rgb8.g as u32) << 8) | ((rgb8.r as u32) << 16)
     }
-}
-
-#[derive(Default, Copy, Clone)]
-pub(crate) struct Point {
-    x: usize,
-    y: usize,
 }
 
 #[derive(Copy, Clone)]
@@ -155,7 +137,6 @@ struct CtxInfo {
     pub height: usize,
     pub stride: usize,
 
-    pub current_pos: Point,
     pub current_brush: Brush,
 }
 
@@ -165,7 +146,6 @@ impl CtxInfo {
             width,
             height,
             stride,
-            current_pos: Point::default(),
             current_brush: Brush::default(),
         }
     }
@@ -175,7 +155,6 @@ impl CtxInfo {
     }
 }
 
-#[inline]
 fn calc_alpha(color: i32, dest: i32, alpha: i32) -> u8 {
     const HALF: i32 = 1 << (u8::BITS - 1);
     let v = color * alpha + dest * (u8::MAX as i32 - alpha);
@@ -183,7 +162,6 @@ fn calc_alpha(color: i32, dest: i32, alpha: i32) -> u8 {
     ((s + (s >> u8::BITS)) >> u8::BITS) as u8
 }
 
-#[inline]
 fn get_glyph_by_index(bmp: &Bmp8, index: usize) -> (usize, usize, usize, usize) {
     let cell_width = bmp.width() / puzzle_core::BOARD_WIDTH;
     let cell_height = bmp.height() / puzzle_core::BOARD_HEIGHT;
@@ -225,11 +203,6 @@ trait GraphicCtx<T: PixelOrder> {
         self.calc_pixel_index(x, y) * self.bytes_per_pixel()
     }
 
-    fn get_pixel_by_bytes_index(&self, index: usize) -> RGB8 {
-        let color = unsafe { *(self.raw_buffer().as_ptr().add(index)) as *const u32 } as u32;
-        T::from_u32(color)
-    }
-
     fn set_pixel_by_bytes_index(&mut self, index: usize, color: RGB8) {
         let pixel = T::to_u32(color);
         unsafe {
@@ -242,19 +215,8 @@ trait GraphicCtx<T: PixelOrder> {
         pixels.fill(T::to_u32(color)); // memset() / FillMemory() 相当
     }
 
-    fn get_pixel(&self, x: usize, y: usize) -> RGB8 {
-        self.get_pixel_by_bytes_index(self.calc_bytes_index(x, y))
-    }
-
     fn set_pixel(&mut self, x: usize, y: usize, color: RGB8) {
         self.set_pixel_by_bytes_index(self.calc_bytes_index(x, y), color);
-    }
-
-    fn current_pos(&self) -> &Point {
-        &self.info().current_pos
-    }
-    fn current_pos_mut(&mut self) -> &mut Point {
-        &mut self.info_mut().current_pos
     }
 
     fn current_brush(&self) -> &Brush {
@@ -266,10 +228,6 @@ trait GraphicCtx<T: PixelOrder> {
 
     fn select_brush(&mut self, brush: Brush) -> Brush {
         mem::replace(&mut self.current_brush_mut(), brush)
-    }
-
-    fn move_to(&mut self, x: usize, y: usize) -> Point {
-        mem::replace(&mut self.current_pos_mut(), Point { x, y })
     }
 
     fn draw_rectangle(&mut self, x: usize, y: usize, width: usize, height: usize) {
@@ -530,11 +488,7 @@ fn main() -> Status {
         Ok(r) => r,
         Err(s) => return s.status(),
     };
-    // game.shuffle();
-
-    let digit = 12;
-
-    // uefi::println!("Drawing digit {}", digit);
+    game.shuffle();
 
     let bmp = Bmp8::parse_bmp8(DIGITS_BMP8).expect("bmp8 parse failed");
 
@@ -573,71 +527,38 @@ struct Bmp8<'a> {
 }
 
 impl<'a> Bmp8<'a> {
-    #[inline]
     pub fn width(&self) -> usize {
         self.width
     }
 
-    #[inline]
     pub fn height(&self) -> usize {
         self.height
     }
 
-    #[inline]
     pub fn row_bytes(&self) -> usize {
         self.row_bytes
     }
 
-    #[inline]
     pub fn raw_buffer(&self) -> &[u8] {
         self.data
     }
 
-    #[inline]
-    fn rd_u16(b: &[u8], o: usize) -> u16 {
-        u16::from_le_bytes([b[o], b[o + 1]])
-    }
-    #[inline]
-    fn rd_u32(b: &[u8], o: usize) -> u32 {
+    fn read_u32(b: &[u8], o: usize) -> u32 {
         u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
     }
-    #[inline]
-    fn rd_i32(b: &[u8], o: usize) -> i32 {
+    fn read_i32(b: &[u8], o: usize) -> i32 {
         i32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
     }
 
     pub fn parse_bmp8(data: &'a [u8]) -> Option<Self> {
         // "BM" (Windows形式) を前提とする。詳細は BITMAPFILEHEADER 構造体を参照
         const BITMAP_FILE_HEADER_BF_OFF_BITS: usize = 2 + 4 + 2 + 2; // 10
-        const BITMAP_FILE_HEADER_SIZE: usize =
-            BITMAP_FILE_HEADER_BF_OFF_BITS + u32::BITS.div_ceil(8) as usize; // 14
-        // Windows DIB ヘッダは BITMAPINFOHEADER（40）を前提とする
-        const BITMAP_INFO_HEADER_SIZE: usize = 40;
 
-        let pixel_offset = Self::rd_u32(data, BITMAP_FILE_HEADER_BF_OFF_BITS) as usize;
-
-        let width = Self::rd_i32(data, 18);
-        let height = Self::rd_i32(data, 22); // <0 で top-down
-        let planes = Self::rd_u16(data, 26);
-        let bpp = Self::rd_u16(data, 28);
-        let comp = Self::rd_u32(data, 30);
-
-        if planes != 1 || bpp != 8 || comp != 0 {
-            return None;
-        }
-
+        let pixel_offset = Self::read_u32(data, BITMAP_FILE_HEADER_BF_OFF_BITS) as usize;
+        let width = Self::read_i32(data, 18);
+        let height = Self::read_i32(data, 22);
         let row_bytes = (width + 3) & !3; // 1B/px を 4B 境界に
-
-        // パレットは DIB の直後に 256×4B（BGRA）
-        let pal_off = BITMAP_FILE_HEADER_SIZE + BITMAP_INFO_HEADER_SIZE;
-        let pal_end = pal_off + 256 * 4;
-        if pal_end > data.len() || pixel_offset > data.len() {
-            return None;
-        }
         let need = pixel_offset.checked_add(row_bytes.checked_mul(height)? as usize)?;
-        if need > data.len() {
-            return None;
-        }
 
         Some(Bmp8 {
             width: width.unsigned_abs() as usize,

@@ -28,6 +28,11 @@ pub const BOARD_WIDTH: usize = 4;
 pub const BOARD_HEIGHT: usize = 4;
 pub const TILES: usize = BOARD_WIDTH * BOARD_HEIGHT;
 
+pub fn checked_add_in_range(lhs: usize, rhs: i8, max: isize) -> Option<usize> {
+    let added = lhs as isize + rhs as isize;
+    (0 <= added && added <= max).then(|| added as usize)
+}
+
 #[derive(Debug)]
 pub struct Point {
     pub x: usize,
@@ -80,24 +85,18 @@ impl Board {
         self.tiles.swap(from, to);
     }
 
-    #[inline(always)]
-    fn checked_add_in_range(lhs: isize, rhs: i8, max: isize) -> Option<usize> {
-        let added = lhs as isize + rhs as isize;
-        (0 <= added && added <= max).then(|| added as usize)
-    }
-
     fn to(&mut self, dx: i8, dy: i8) -> bool {
         const MAX_WIDTH: isize = (BOARD_WIDTH - 1) as isize;
         const MAX_HEIGHT: isize = (BOARD_HEIGHT - 1) as isize;
 
         let none_pos = self.get_none_pos();
 
-        let added_width = match Self::checked_add_in_range(none_pos.x as isize, dx, MAX_WIDTH) {
+        let added_width = match checked_add_in_range(none_pos.x, dx, MAX_WIDTH) {
             Some(v) => v,
             None => return false,
         };
 
-        let added_height = match Self::checked_add_in_range(none_pos.y as isize, dy, MAX_HEIGHT) {
+        let added_height = match checked_add_in_range(none_pos.y, dy, MAX_HEIGHT) {
             Some(v) => v,
             None => return false,
         };
