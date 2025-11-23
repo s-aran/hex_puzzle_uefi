@@ -96,7 +96,6 @@ fn key_event(key: KeyEvent, game: &mut TuiGame) {
 }
 
 fn render(f: &mut Frame, game: &TuiGame) {
-    // ===== 設定 =====
     // ratatui は全体的に u16 で管理しているので u16 にキャストしておく
     const COLUMNS: u16 = BOARD_WIDTH as u16;
     const ROWS: u16 = BOARD_HEIGHT as u16;
