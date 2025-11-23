@@ -12,6 +12,12 @@ use uefi::prelude::*;
 use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
 use uefi::proto::rng::Rng;
 
+const BASE_WIDTH: usize = 640;
+const BASE_HEIGHT: usize = 480;
+
+const TILE_WIDTH: usize = 128;
+const TILE_HEIGHT: usize = 128;
+
 // ピースに表示する文字の画像 (8bppグレースケール)
 static DIGITS_BMP8: &[u8] = include_bytes!("../../assets/pieces.bmp");
 
@@ -102,7 +108,7 @@ impl PixelOrder for BgrOrder {
 
     #[inline]
     fn to_u32(rgb8: RGB8) -> u32 {
-        ((rgb8.b as u32) << 8) | ((rgb8.g as u32) << 16) | ((rgb8.r as u32) << 24)
+        ((rgb8.b as u32) << 0) | ((rgb8.g as u32) << 8) | ((rgb8.r as u32) << 16)
     }
 }
 
@@ -152,20 +158,16 @@ where
         self.calc_pixel_index(x, y) * self.bytes_per_pixel()
     }
 
-    fn get_pixel_by_bytes_index(&self, index: usize) -> RGB8 {
-        let color = unsafe { *(self.raw_buffer().as_ptr().add(index)) as *const u32 } as u32;
-        T::from_u32(color)
+    fn get_pixel_by_bytes_index(&self, index: usize) -> RGB8;
+    fn set_pixel_by_bytes_index(&mut self, index: usize, color: RGB8);
+
+    fn get_pixel(&self, x: usize, y: usize) -> RGB8 {
+        self.get_pixel_by_bytes_index(self.calc_bytes_index(x, y))
     }
 
-    fn set_pixel_by_bytes_index(&mut self, index: usize, color: RGB8) {
-        let pixel = T::to_u32(color);
-        unsafe {
-            *(self.raw_buffer_mut().as_mut_ptr().add(index) as *mut u32) = pixel;
-        }
+    fn set_pixel(&mut self, x: usize, y: usize, color: RGB8) {
+        self.set_pixel_by_bytes_index(self.calc_bytes_index(x, y), color);
     }
-
-    fn get_pixel(&self, x: usize, y: usize) -> RGB8;
-    fn set_pixel(&mut self, x: usize, y: usize, color: RGB8);
 
     fn clear(&mut self, color: RGB8);
 
@@ -186,9 +188,9 @@ where
     fn draw_rectangle(&mut self, x: usize, y: usize, width: usize, height: usize) {
         let brush = self.current_brush();
         if let Some(brush_color) = brush.get_color() {
-            for j in 0..height {
-                for i in 0..width {
-                    self.set_pixel(x + i, y + j, brush_color);
+            for j in y..(y + height) {
+                for i in x..(x + width) {
+                    self.set_pixel(i, j, brush_color);
                 }
             }
         }
@@ -221,6 +223,8 @@ where
     T: PixelOrder,
 {
     fb: &'static mut [u8],
+    width: usize,
+    height: usize,
     stride: usize,
     _pixel_order_marker: PhantomData<T>, // T を保持し続ける
 
@@ -241,6 +245,8 @@ where
 
         Self {
             fb,
+            width: info.resolution().0,
+            height: info.resolution().1,
             stride,
             _pixel_order_marker: PhantomData,
             current_pos: Point::default(),
@@ -253,43 +259,51 @@ impl<T> GraphicCtx<T> for GopCtx<T>
 where
     T: PixelOrder,
 {
+    #[inline]
     fn width(&self) -> usize {
-        self.stride / self.bytes_per_pixel()
+        self.width
     }
 
+    #[inline]
     fn height(&self) -> usize {
-        self.fb.len() / self.stride / self.bytes_per_pixel()
+        self.height
     }
 
-    fn raw_buffer(&self) -> &[u8] {
-        &self.fb
-    }
-
-    fn raw_buffer_mut(&mut self) -> &mut [u8] {
-        &mut self.fb
-    }
-
+    #[inline]
     fn bytes_per_pixel(&self) -> usize {
         4
     }
 
+    #[inline]
     fn stride(&self) -> usize {
         self.stride
     }
 
-    fn get_pixel(&self, x: usize, y: usize) -> RGB8 {
-        self.get_pixel_by_bytes_index(self.calc_bytes_index(x, y))
+    #[inline]
+    fn raw_buffer(&self) -> &[u8] {
+        &self.fb
     }
 
-    fn set_pixel(&mut self, x: usize, y: usize, color: RGB8) {
-        self.set_pixel_by_bytes_index(self.calc_bytes_index(x, y), color);
+    #[inline]
+    fn raw_buffer_mut(&mut self) -> &mut [u8] {
+        &mut self.fb
+    }
+
+    fn get_pixel_by_bytes_index(&self, index: usize) -> RGB8 {
+        let color = unsafe { *(self.raw_buffer().as_ptr().add(index)) as *const u32 } as u32;
+        T::from_u32(color)
+    }
+
+    fn set_pixel_by_bytes_index(&mut self, index: usize, color: RGB8) {
+        let pixel = T::to_u32(color);
+        unsafe {
+            *(self.raw_buffer_mut().as_mut_ptr().add(index) as *mut u32) = pixel;
+        }
     }
 
     fn clear(&mut self, color: RGB8) {
-        let total_pixels = self.width() * self.height();
-        for i in 0..total_pixels {
-            self.set_pixel_by_bytes_index(i, color);
-        }
+        let (_, pixels, _) = unsafe { self.raw_buffer_mut().align_to_mut::<u32>() }; // &[u8] -> &[u32]
+        pixels.fill(T::to_u32(color)); // memset() / FillMemory() 相当
     }
 
     fn current_pos(&self) -> &Point {
@@ -309,12 +323,96 @@ where
     }
 }
 
+struct BufferCtx<T>
+where
+    T: PixelOrder,
+{
+    buffer: [u8; BASE_WIDTH * BASE_HEIGHT * GopCtx::by],
+    width: usize,
+    height: usize,
+    stride: usize,
+    _pixel_order_marker: PhantomData<T>, // T を保持し続ける
+
+    current_pos: Point,
+    current_brush: Brush,
+}
+
+impl<T> GraphicCtx<T> for BufferCtx<T>
+where
+    T: PixelOrder,
+{
+    #[inline]
+    fn width(&self) -> usize {
+        self.width
+    }
+
+    #[inline]
+    fn height(&self) -> usize {
+        self.height
+    }
+
+    #[inline]
+    fn bytes_per_pixel(&self) -> usize {
+        3
+    }
+
+    #[inline]
+    fn stride(&self) -> usize {
+        self.width() * self.bytes_per_pixel()
+    }
+
+    #[inline]
+    fn raw_buffer(&self) -> &[u8] {
+        &self.buffer
+    }
+
+    #[inline]
+    fn raw_buffer_mut(&mut self) -> &mut [u8] {
+        &mut self.buffer
+    }
+
+    fn get_pixel_by_bytes_index(&self, index: usize) -> RGB8 {
+        let color = unsafe { *(self.raw_buffer().as_ptr().add(index)) as *const u32 } as u32;
+        T::from_u32(color)
+    }
+
+    fn set_pixel_by_bytes_index(&mut self, index: usize, color: RGB8) {
+        let pixel = T::to_u32(color);
+        unsafe {
+            *(self.raw_buffer_mut().as_mut_ptr().add(index) as *mut u32) = pixel;
+        }
+    }
+
+    fn clear(&mut self, color: RGB8) {
+        // 24bpp
+    }
+
+    fn current_pos(&self) -> &Point {
+        todo!()
+    }
+
+    fn current_pos_mut(&mut self) -> &mut Point {
+        todo!()
+    }
+
+    fn current_brush(&self) -> &Brush {
+        todo!()
+    }
+
+    fn current_brush_mut(&mut self) -> &mut Brush {
+        todo!()
+    }
+    //
+}
+
 fn render<T: PixelOrder>(gop: &mut ScopedProtocol<GraphicsOutput>) {
     let mut ctx = GopCtx::<T>::new_from_gop(gop);
+    ctx.clear(RGB8::default());
 
     let brush = Brush::new(RGB8::new(42, 53, 53));
     let _ = ctx.select_brush(brush);
-    ctx.draw_rectangle(0, 0, ctx.width(), ctx.height());
+    ctx.draw_rectangle(100, 200, 300, 400);
+    // ctx.draw_rectangle(0, 0, ctx.width(), ctx.height());
 
     let brush = Brush::new(RGB8::new(162, 204, 204));
     let _ = ctx.select_brush(brush);
@@ -327,7 +425,7 @@ fn render<T: PixelOrder>(gop: &mut ScopedProtocol<GraphicsOutput>) {
     // );
 
     // スプライト読み込み（8bppグレーBMP）
-    let bmp = parse_bmp8(DIGITS_BMP8).expect("bmp8 parse failed");
+    let bmp = Bmp8::parse_bmp8(DIGITS_BMP8).expect("bmp8 parse failed");
 
     // 例：数字「12」を取り出す（1..=16）
     // let (sx, sy, sw_cell, sh_cell) = sprite_cell_4x4(bmp.w, bmp.h, digit);
@@ -370,12 +468,12 @@ fn main() -> Status {
         Err(e) => return e.status(),
     };
 
-    let mut game = match Game::<UefiRandom>::new() {
-        Ok(r) => r,
-        Err(s) => return s.status(),
-    };
+    // let mut game = match Game::<UefiRandom>::new() {
+    //     Ok(r) => r,
+    //     Err(s) => return s.status(),
+    // };
 
-    game.shuffle();
+    // game.shuffle();
 
     let digit = 12;
 
@@ -412,65 +510,67 @@ struct Bmp8<'a> {
     data: &'a [u8],    // 画素インデックス
 }
 
-#[inline]
-fn rd_u16(b: &[u8], o: usize) -> u16 {
-    u16::from_le_bytes([b[o], b[o + 1]])
-}
-#[inline]
-fn rd_u32(b: &[u8], o: usize) -> u32 {
-    u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
-}
-#[inline]
-fn rd_i32(b: &[u8], o: usize) -> i32 {
-    i32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
-}
-
-fn parse_bmp8(data: &[u8]) -> Option<Bmp8<'_>> {
-    // "BM" (Windows形式) を前提とする。詳細は BITMAPFILEHEADER 構造体を参照
-    const BITMAP_FILE_HEADER_BF_OFF_BITS: usize = 2 + 4 + 2 + 2; // 10
-    const BITMAP_FILE_HEADER_SIZE: usize =
-        BITMAP_FILE_HEADER_BF_OFF_BITS + u32::BITS.div_ceil(8) as usize; // 14
-    // Windows DIB ヘッダは BITMAPINFOHEADER（40）を前提とする
-    const BITMAP_INFO_HEADER_SIZE: usize = 40;
-
-    let pixel_offset = rd_u32(data, BITMAP_FILE_HEADER_BF_OFF_BITS) as usize;
-
-    let width = rd_i32(data, 18);
-    let height = rd_i32(data, 22); // <0 で top-down
-    let planes = rd_u16(data, 26);
-    let bpp = rd_u16(data, 28);
-    let comp = rd_u32(data, 30);
-
-    if planes != 1 || bpp != 8 || comp != 0 {
-        return None;
+impl<'a> Bmp8<'a> {
+    #[inline]
+    fn rd_u16(b: &[u8], o: usize) -> u16 {
+        u16::from_le_bytes([b[o], b[o + 1]])
+    }
+    #[inline]
+    fn rd_u32(b: &[u8], o: usize) -> u32 {
+        u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+    }
+    #[inline]
+    fn rd_i32(b: &[u8], o: usize) -> i32 {
+        i32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
     }
 
-    let top_down = height < 0;
-    let (w, h) = (
-        width.unsigned_abs() as usize,
-        height.unsigned_abs() as usize,
-    );
-    let row_bytes = (w + 3) & !3; // 1B/px を 4B 境界に
+    pub fn parse_bmp8(data: &'a [u8]) -> Option<Self> {
+        // "BM" (Windows形式) を前提とする。詳細は BITMAPFILEHEADER 構造体を参照
+        const BITMAP_FILE_HEADER_BF_OFF_BITS: usize = 2 + 4 + 2 + 2; // 10
+        const BITMAP_FILE_HEADER_SIZE: usize =
+            BITMAP_FILE_HEADER_BF_OFF_BITS + u32::BITS.div_ceil(8) as usize; // 14
+        // Windows DIB ヘッダは BITMAPINFOHEADER（40）を前提とする
+        const BITMAP_INFO_HEADER_SIZE: usize = 40;
 
-    // パレットは DIB の直後に 256×4B（BGRA）
-    let pal_off = BITMAP_FILE_HEADER_SIZE + BITMAP_INFO_HEADER_SIZE;
-    let pal_end = pal_off + 256 * 4;
-    if pal_end > data.len() || pixel_offset > data.len() {
-        return None;
-    }
-    let need = pixel_offset.checked_add(row_bytes.checked_mul(h)?)?;
-    if need > data.len() {
-        return None;
-    }
+        let pixel_offset = Self::rd_u32(data, BITMAP_FILE_HEADER_BF_OFF_BITS) as usize;
 
-    Some(Bmp8 {
-        w,
-        h,
-        top_down,
-        row_bytes,
-        palette: &data[pal_off..pal_end],
-        data: &data[pixel_offset..need],
-    })
+        let width = Self::rd_i32(data, 18);
+        let height = Self::rd_i32(data, 22); // <0 で top-down
+        let planes = Self::rd_u16(data, 26);
+        let bpp = Self::rd_u16(data, 28);
+        let comp = Self::rd_u32(data, 30);
+
+        if planes != 1 || bpp != 8 || comp != 0 {
+            return None;
+        }
+
+        let top_down = height < 0;
+        let (w, h) = (
+            width.unsigned_abs() as usize,
+            height.unsigned_abs() as usize,
+        );
+        let row_bytes = (w + 3) & !3; // 1B/px を 4B 境界に
+
+        // パレットは DIB の直後に 256×4B（BGRA）
+        let pal_off = BITMAP_FILE_HEADER_SIZE + BITMAP_INFO_HEADER_SIZE;
+        let pal_end = pal_off + 256 * 4;
+        if pal_end > data.len() || pixel_offset > data.len() {
+            return None;
+        }
+        let need = pixel_offset.checked_add(row_bytes.checked_mul(h)?)?;
+        if need > data.len() {
+            return None;
+        }
+
+        Some(Bmp8 {
+            w,
+            h,
+            top_down,
+            row_bytes,
+            palette: &data[pal_off..pal_end],
+            data: &data[pixel_offset..need],
+        })
+    }
 }
 
 /// 8bpp（パレット）BMPの一部分（サブレクト）を、グレー値=αとして前景色でSRC-over合成（ノークリップ高速版）
