@@ -2,24 +2,33 @@
 #![no_main]
 
 use core::marker::PhantomData;
-use core::{mem, panic, slice};
-use puzzle_core::{Game, Randomize};
+use core::ops::Not;
+use core::{mem, panic, ptr, slice};
+use puzzle_core::Randomize;
 use rgb::RGB8;
 use rgb::alt::BGR8;
 use uefi::boot;
 use uefi::boot::ScopedProtocol;
 use uefi::prelude::*;
-use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
+use uefi::proto::console::gop::{GraphicsOutput, ModeInfo, PixelFormat};
 use uefi::proto::rng::Rng;
 
 const BASE_WIDTH: usize = 640;
 const BASE_HEIGHT: usize = 480;
+const BASE_BPP: usize = 4; // UEFI を前提とする
 
-const TILE_WIDTH: usize = 128;
-const TILE_HEIGHT: usize = 128;
+const GLYPH_WIDTH: usize = 128;
+const GLYPH_HEIGHT: usize = 128;
+const TILE_WIDTH: usize = GLYPH_WIDTH;
+const TILE_HEIGHT: usize = GLYPH_HEIGHT;
+const TILE_BUFFER_SIZE: usize = TILE_WIDTH * TILE_HEIGHT * BASE_BPP;
+const BOARD_BUFFER_SIZE: usize = TILE_BUFFER_SIZE * (puzzle_core::TILES);
 
 // ピースに表示する文字の画像 (8bppグレースケール)
 static DIGITS_BMP8: &[u8] = include_bytes!("../../assets/pieces.bmp");
+// static mut TILE_BUFFER: [u8; TILE_BUFFER_SIZE ] = [0; TILE_BUFFER_SIZE ];
+static mut BOARD_BUFFER: [[u8; BOARD_BUFFER_SIZE]; puzzle_core::TILES] =
+    [[0; BOARD_BUFFER_SIZE]; puzzle_core::TILES];
 
 struct UefiRandom {
     scoped_rng: ScopedProtocol<Rng>,
@@ -138,15 +147,58 @@ impl Default for Brush {
     }
 }
 
-trait GraphicCtx<T>
-where
-    T: PixelOrder,
-{
-    fn width(&self) -> usize;
-    fn height(&self) -> usize;
+struct CtxInfo {
+    pub width: usize,
+    pub height: usize,
+    pub stride: usize,
 
-    fn bytes_per_pixel(&self) -> usize;
-    fn stride(&self) -> usize;
+    pub current_pos: Point,
+    pub current_brush: Brush,
+}
+
+impl CtxInfo {
+    pub fn new(width: usize, height: usize, stride: usize) -> Self {
+        Self {
+            width,
+            height,
+            stride,
+            current_pos: Point::default(),
+            current_brush: Brush::default(),
+        }
+    }
+
+    pub fn new_from_gop(info: &ModeInfo) -> Self {
+        Self::new(info.resolution().0, info.resolution().1, info.stride())
+    }
+}
+
+trait GraphicCtx<T: PixelOrder> {
+    fn info(&self) -> &CtxInfo;
+    fn info_mut(&mut self) -> &mut CtxInfo;
+
+    fn width(&self) -> usize {
+        self.info().width
+    }
+
+    fn height(&self) -> usize {
+        self.info().height
+    }
+
+    fn bytes_per_pixel(&self) -> usize {
+        BASE_BPP
+    }
+
+    fn stride(&self) -> usize {
+        self.info().stride
+    }
+
+    fn base_x(&self) -> usize {
+        0
+    }
+
+    fn base_y(&self) -> usize {
+        0
+    }
 
     fn raw_buffer(&self) -> &[u8];
     fn raw_buffer_mut(&mut self) -> &mut [u8];
@@ -158,8 +210,22 @@ where
         self.calc_pixel_index(x, y) * self.bytes_per_pixel()
     }
 
-    fn get_pixel_by_bytes_index(&self, index: usize) -> RGB8;
-    fn set_pixel_by_bytes_index(&mut self, index: usize, color: RGB8);
+    fn get_pixel_by_bytes_index(&self, index: usize) -> RGB8 {
+        let color = unsafe { *(self.raw_buffer().as_ptr().add(index)) as *const u32 } as u32;
+        T::from_u32(color)
+    }
+
+    fn set_pixel_by_bytes_index(&mut self, index: usize, color: RGB8) {
+        let pixel = T::to_u32(color);
+        unsafe {
+            *(self.raw_buffer_mut().as_mut_ptr().add(index) as *mut u32) = pixel;
+        }
+    }
+
+    fn clear(&mut self, color: RGB8) {
+        let (_, pixels, _) = unsafe { self.raw_buffer_mut().align_to_mut::<u32>() }; // &[u8] -> &[u32]
+        pixels.fill(T::to_u32(color)); // memset() / FillMemory() 相当
+    }
 
     fn get_pixel(&self, x: usize, y: usize) -> RGB8 {
         self.get_pixel_by_bytes_index(self.calc_bytes_index(x, y))
@@ -169,13 +235,19 @@ where
         self.set_pixel_by_bytes_index(self.calc_bytes_index(x, y), color);
     }
 
-    fn clear(&mut self, color: RGB8);
+    fn current_pos(&self) -> &Point {
+        &self.info().current_pos
+    }
+    fn current_pos_mut(&mut self) -> &mut Point {
+        &mut self.info_mut().current_pos
+    }
 
-    fn current_pos(&self) -> &Point;
-    fn current_pos_mut(&mut self) -> &mut Point;
-
-    fn current_brush(&self) -> &Brush;
-    fn current_brush_mut(&mut self) -> &mut Brush;
+    fn current_brush(&self) -> &Brush {
+        &self.info().current_brush
+    }
+    fn current_brush_mut(&mut self) -> &mut Brush {
+        &mut self.info_mut().current_brush
+    }
 
     fn select_brush(&mut self, brush: Brush) -> Brush {
         mem::replace(&mut self.current_brush_mut(), brush)
@@ -196,7 +268,7 @@ where
         }
     }
 
-    fn bitblt<Ctx>(
+    fn bitblt<Ctx: GraphicCtx<T>>(
         &mut self,
         x: usize,
         y: usize,
@@ -205,9 +277,7 @@ where
         src: &Ctx,
         src_x: usize,
         src_y: usize,
-    ) where
-        Ctx: GraphicCtx<T>,
-    {
+    ) {
         for row in 0..height {
             let src_offset = (src_y + row) * src.stride() + src_x;
             let dest_offset = (y + row) * self.stride() + x;
@@ -218,195 +288,117 @@ where
     }
 }
 
-pub(crate) struct GopCtx<T>
-where
-    T: PixelOrder,
-{
+pub(crate) struct GopCtx<'a, T: PixelOrder> {
     fb: &'static mut [u8],
-    width: usize,
-    height: usize,
-    stride: usize,
     _pixel_order_marker: PhantomData<T>, // T を保持し続ける
-
-    current_pos: Point,
-    current_brush: Brush,
+    info: CtxInfo,
+    gop: &'a mut ScopedProtocol<GraphicsOutput>,
 }
 
-impl<T> GopCtx<T>
+impl<'a, T> GopCtx<'a, T>
 where
     T: PixelOrder,
 {
-    pub fn new_from_gop(gop: &mut ScopedProtocol<GraphicsOutput>) -> Self {
+    pub fn new_from_gop(gop: &'a mut ScopedProtocol<GraphicsOutput>) -> Self {
         let info = gop.current_mode_info();
-        let stride = info.stride() as usize;
         let fb = unsafe {
             slice::from_raw_parts_mut(gop.frame_buffer().as_mut_ptr(), gop.frame_buffer().size())
         };
 
         Self {
             fb,
-            width: info.resolution().0,
-            height: info.resolution().1,
-            stride,
             _pixel_order_marker: PhantomData,
-            current_pos: Point::default(),
-            current_brush: Brush::default(),
+            info: CtxInfo::new_from_gop(&info),
+            gop,
         }
     }
 }
 
-impl<T> GraphicCtx<T> for GopCtx<T>
+impl<'a, T> GraphicCtx<T> for GopCtx<'a, T>
 where
     T: PixelOrder,
 {
-    #[inline]
-    fn width(&self) -> usize {
-        self.width
+    fn info(&self) -> &CtxInfo {
+        &self.info
     }
 
-    #[inline]
-    fn height(&self) -> usize {
-        self.height
+    fn info_mut(&mut self) -> &mut CtxInfo {
+        &mut self.info
     }
 
-    #[inline]
-    fn bytes_per_pixel(&self) -> usize {
-        4
-    }
-
-    #[inline]
-    fn stride(&self) -> usize {
-        self.stride
-    }
-
-    #[inline]
     fn raw_buffer(&self) -> &[u8] {
         &self.fb
     }
 
-    #[inline]
     fn raw_buffer_mut(&mut self) -> &mut [u8] {
         &mut self.fb
     }
 
-    fn get_pixel_by_bytes_index(&self, index: usize) -> RGB8 {
-        let color = unsafe { *(self.raw_buffer().as_ptr().add(index)) as *const u32 } as u32;
-        T::from_u32(color)
-    }
-
-    fn set_pixel_by_bytes_index(&mut self, index: usize, color: RGB8) {
-        let pixel = T::to_u32(color);
-        unsafe {
-            *(self.raw_buffer_mut().as_mut_ptr().add(index) as *mut u32) = pixel;
-        }
-    }
-
-    fn clear(&mut self, color: RGB8) {
-        let (_, pixels, _) = unsafe { self.raw_buffer_mut().align_to_mut::<u32>() }; // &[u8] -> &[u32]
-        pixels.fill(T::to_u32(color)); // memset() / FillMemory() 相当
-    }
-
-    fn current_pos(&self) -> &Point {
-        &self.current_pos
-    }
-
-    fn current_pos_mut(&mut self) -> &mut Point {
-        &mut self.current_pos
-    }
-
-    fn current_brush(&self) -> &Brush {
-        &self.current_brush
-    }
-
-    fn current_brush_mut(&mut self) -> &mut Brush {
-        &mut self.current_brush
+    fn bitblt<Ctx: GraphicCtx<T>>(
+        &mut self,
+        x: usize,
+        y: usize,
+        width: usize,
+        height: usize,
+        src: &Ctx,
+        src_x: usize,
+        src_y: usize,
+    ) {
+        todo!("use self.gop.blt()")
     }
 }
 
-struct BufferCtx<T>
-where
-    T: PixelOrder,
-{
-    buffer: [u8; BASE_WIDTH * BASE_HEIGHT * GopCtx::by],
-    width: usize,
-    height: usize,
-    stride: usize,
+pub(crate) struct TileCtx<T: PixelOrder> {
+    buffer: *mut u8,
     _pixel_order_marker: PhantomData<T>, // T を保持し続ける
-
-    current_pos: Point,
-    current_brush: Brush,
+    info: CtxInfo,
 }
 
-impl<T> GraphicCtx<T> for BufferCtx<T>
+impl<T> TileCtx<T>
 where
     T: PixelOrder,
 {
-    #[inline]
-    fn width(&self) -> usize {
-        self.width
-    }
-
-    #[inline]
-    fn height(&self) -> usize {
-        self.height
-    }
-
-    #[inline]
-    fn bytes_per_pixel(&self) -> usize {
-        3
-    }
-
-    #[inline]
-    fn stride(&self) -> usize {
-        self.width() * self.bytes_per_pixel()
-    }
-
-    #[inline]
-    fn raw_buffer(&self) -> &[u8] {
-        &self.buffer
-    }
-
-    #[inline]
-    fn raw_buffer_mut(&mut self) -> &mut [u8] {
-        &mut self.buffer
-    }
-
-    fn get_pixel_by_bytes_index(&self, index: usize) -> RGB8 {
-        let color = unsafe { *(self.raw_buffer().as_ptr().add(index)) as *const u32 } as u32;
-        T::from_u32(color)
-    }
-
-    fn set_pixel_by_bytes_index(&mut self, index: usize, color: RGB8) {
-        let pixel = T::to_u32(color);
-        unsafe {
-            *(self.raw_buffer_mut().as_mut_ptr().add(index) as *mut u32) = pixel;
+    pub fn new_for_index(index: usize) -> Self {
+        Self {
+            buffer: unsafe { core::ptr::addr_of_mut!(BOARD_BUFFER[index]) as *mut u8 },
+            _pixel_order_marker: PhantomData,
+            info: CtxInfo::new(TILE_WIDTH, TILE_HEIGHT, TILE_WIDTH),
         }
     }
+}
 
-    fn clear(&mut self, color: RGB8) {
-        // 24bpp
+impl<T> GraphicCtx<T> for TileCtx<T>
+where
+    T: PixelOrder,
+{
+    fn info(&self) -> &CtxInfo {
+        &self.info
     }
 
-    fn current_pos(&self) -> &Point {
-        todo!()
+    fn info_mut(&mut self) -> &mut CtxInfo {
+        &mut self.info
     }
 
-    fn current_pos_mut(&mut self) -> &mut Point {
-        todo!()
+    fn base_x(&self) -> usize {
+        0
     }
 
-    fn current_brush(&self) -> &Brush {
-        todo!()
+    fn base_y(&self) -> usize {
+        0
     }
 
-    fn current_brush_mut(&mut self) -> &mut Brush {
-        todo!()
+    fn raw_buffer(&self) -> &[u8] {
+        unsafe { slice::from_raw_parts(self.buffer, TILE_BUFFER_SIZE) }
     }
-    //
+
+    fn raw_buffer_mut(&mut self) -> &mut [u8] {
+        unsafe { slice::from_raw_parts_mut(self.buffer, TILE_BUFFER_SIZE) }
+    }
 }
 
 fn render<T: PixelOrder>(gop: &mut ScopedProtocol<GraphicsOutput>) {
     let mut ctx = GopCtx::<T>::new_from_gop(gop);
+
     ctx.clear(RGB8::default());
 
     let brush = Brush::new(RGB8::new(42, 53, 53));
@@ -435,24 +427,17 @@ fn render<T: PixelOrder>(gop: &mut ScopedProtocol<GraphicsOutput>) {
     // let gy = tile_y + (tile_h - sh_cell) / 2;
 
     // 合成（黒背景・白文字素材なら invert_gray=false）
-    // blit_glyph_bmp8_gray_as_alpha_region_noclip(
-    //     &mut ctx.fb,
-    //     stride,
-    //     bgr_order,
-    //     gx,
-    //     gy,
-    //     bmp,
-    //     sx,
-    //     sy,
-    //     sw_cell,
-    //     sh_cell,
-    //     255,
-    //     255,
-    //     255, // 前景色（文字色）
-    //     8,
-    //     255,   // αしきい値（薄ノイズを切るなら 8 が目安）
-    //     false, // 黒背景・白文字 → false
-    // );
+    blit_glyph_bmp8_gray_as_alpha_region_noclip::<GopCtx<T>, T>(
+        &mut ctx,
+        10,
+        20,
+        TILE_WIDTH,
+        TILE_HEIGHT,
+        bmp,
+        0,
+        0,
+        RGB8::new(0, 255, 0),
+    );
 }
 
 #[entry]
@@ -500,17 +485,35 @@ fn main() -> Status {
     Status::SUCCESS
 }
 
-#[derive(Copy, Clone)]
 struct Bmp8<'a> {
-    w: usize,
-    h: usize,
-    top_down: bool,
-    row_bytes: usize,  // 4バイト境界パディング込み
+    width: usize,
+    height: usize,
+    stride: usize,     // 4バイト境界パディング込み
     palette: &'a [u8], // 256×BGRA
     data: &'a [u8],    // 画素インデックス
 }
 
 impl<'a> Bmp8<'a> {
+    #[inline]
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    #[inline]
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    #[inline]
+    pub fn stride(&self) -> usize {
+        self.stride
+    }
+
+    #[inline]
+    pub fn raw_buffer(&self) -> &[u8] {
+        self.data
+    }
+
     #[inline]
     fn rd_u16(b: &[u8], o: usize) -> u16 {
         u16::from_le_bytes([b[o], b[o + 1]])
@@ -544,12 +547,7 @@ impl<'a> Bmp8<'a> {
             return None;
         }
 
-        let top_down = height < 0;
-        let (w, h) = (
-            width.unsigned_abs() as usize,
-            height.unsigned_abs() as usize,
-        );
-        let row_bytes = (w + 3) & !3; // 1B/px を 4B 境界に
+        let row_bytes = (width + 3) & !3; // 1B/px を 4B 境界に
 
         // パレットは DIB の直後に 256×4B（BGRA）
         let pal_off = BITMAP_FILE_HEADER_SIZE + BITMAP_INFO_HEADER_SIZE;
@@ -557,16 +555,15 @@ impl<'a> Bmp8<'a> {
         if pal_end > data.len() || pixel_offset > data.len() {
             return None;
         }
-        let need = pixel_offset.checked_add(row_bytes.checked_mul(h)?)?;
+        let need = pixel_offset.checked_add(row_bytes.checked_mul(height)? as usize)?;
         if need > data.len() {
             return None;
         }
 
         Some(Bmp8 {
-            w,
-            h,
-            top_down,
-            row_bytes,
+            width: width.unsigned_abs() as usize,
+            height: height.unsigned_abs() as usize,
+            stride: row_bytes as usize,
             palette: &data[pal_off..pal_end],
             data: &data[pixel_offset..need],
         })
@@ -581,94 +578,112 @@ impl<'a> Bmp8<'a> {
 /// - alpha_min/alpha_max: 端カット（例: 8 / 255）
 /// - invert_gray: 白背景・黒文字の素材なら true、黒背景・白文字なら false
 #[inline]
-fn blit_glyph_bmp8_gray_as_alpha_region_noclip(
-    fb: &mut [u8],
-    fb_stride_px: usize,
-    bgr_order: bool,
-    dst_x: usize,
-    dst_y: usize,
-    bmp: Bmp8<'_>,
+fn blit_glyph_bmp8_gray_as_alpha_region_noclip<Ctx: GraphicCtx<T>, T: PixelOrder>(
+    ctx: &mut Ctx,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    src_bmp: Bmp8,
     src_x: usize,
     src_y: usize,
-    src_w: usize,
-    src_h: usize,
-    fr: u8,
-    fg: u8,
-    fbcol: u8,
-    alpha_min: u8,
-    alpha_max: u8,
-    invert_gray: bool,
+    color: RGB8,
 ) {
-    let row_bytes = bmp.row_bytes;
+    let dst_bpp = ctx.bytes_per_pixel();
+    debug_assert!(dst_bpp == 4); // 32bpp 前提
 
-    for r in 0..src_h {
-        // BMPの上下方向を吸収
-        let sy = src_y + r;
-        let src_y_idx = if bmp.top_down { sy } else { bmp.h - 1 - sy };
-        let srow = src_y_idx * row_bytes;
+    let dst_width = ctx.width();
+    let dst_buf = ctx.raw_buffer_mut();
 
-        let dy = dst_y + r;
-        let dst_row = dy * fb_stride_px * 4;
+    let src_buf = src_bmp.raw_buffer();
+    let src_stride = src_bmp.stride();
 
-        // 1ライン走査
-        for c in 0..src_w {
-            let sx = src_x + c;
-            let idx = bmp.data[srow + sx] as usize;
+    // 前景色は論理 RGB のまま使う
+    let fg_r = color.r as u32;
+    let fg_g = color.g as u32;
+    let fg_b = color.b as u32;
 
-            // パレット BGRA -> 輝度（R,G,Bの加重平均）
-            let b = bmp.palette[idx * 4 + 0] as u16;
-            let g = bmp.palette[idx * 4 + 1] as u16;
-            let r = bmp.palette[idx * 4 + 2] as u16;
-            let mut a = ((r * 77 + g * 150 + b * 29 + 128) >> 8) as u8;
+    for row in 0..height {
+        let src_row = height - 1 - (src_y + row);
+        let dst_row = y + row;
 
-            if invert_gray {
-                a = 255u8.wrapping_sub(a);
-            }
-            if a <= alpha_min {
-                continue;
-            }
-            if a >= alpha_max {
-                // 完全不透明の高速経路
-                let di = dst_row + (dst_x + c) * 4;
-                if bgr_order {
-                    fb[di + 0] = fbcol;
-                    fb[di + 1] = fg;
-                    fb[di + 2] = fr;
-                } else {
-                    fb[di + 0] = fr;
-                    fb[di + 1] = fg;
-                    fb[di + 2] = fbcol;
-                }
-                fb[di + 3] = 0;
+        // src: 8bpp
+        let src_line_offset = src_row * src_stride + src_x;
+
+        // dst: 32bpp
+        let dst_line_offset_bytes = (dst_row * dst_width + x) * dst_bpp;
+
+        for col in 0..width {
+            let alpha = src_buf[src_line_offset + col] as u32;
+
+            // 黒 (0) は完全透明
+            if alpha == 0 {
                 continue;
             }
 
-            // 半透明：α合成
-            let di = dst_row + (dst_x + c) * 4;
-            let (dr, dg, db) = if bgr_order {
-                (fb[di + 2], fb[di + 1], fb[di + 0])
-            } else {
-                (fb[di + 0], fb[di + 1], fb[di + 2])
-            };
+            let inv_alpha = 255 - alpha;
+            let dst_pixel_offset_bytes = dst_line_offset_bytes + col * dst_bpp;
 
-            let a16 = a as u16;
-            let ia = 255u16 - a16;
-            let or = ((fr as u16 * a16) + (dr as u16 * ia) + 127) / 255;
-            let og = ((fg as u16 * a16) + (dg as u16 * ia) + 127) / 255;
-            let ob = ((fbcol as u16 * a16) + (db as u16 * ia) + 127) / 255;
+            let dst_ptr = unsafe { dst_buf.as_mut_ptr().add(dst_pixel_offset_bytes) as *mut u32 };
 
-            if bgr_order {
-                fb[di + 0] = ob as u8;
-                fb[di + 1] = og as u8;
-                fb[di + 2] = or as u8;
-            } else {
-                fb[di + 0] = or as u8;
-                fb[di + 1] = og as u8;
-                fb[di + 2] = ob as u8;
+            // dst を PixelOrder 経由で論理 RGB に戻す
+            let dst_u32 = unsafe { ptr::read_unaligned(dst_ptr) };
+            let dst_rgb = T::from_u32(dst_u32);
+
+            let dr = dst_rgb.r as u32;
+            let dg = dst_rgb.g as u32;
+            let db = dst_rgb.b as u32;
+
+            // out = (fg * α + dst * (255 - α)) / 255
+            let r = (fg_r * alpha + dr * inv_alpha + 127) / 255;
+            let g = (fg_g * alpha + dg * inv_alpha + 127) / 255;
+            let b = (fg_b * alpha + db * inv_alpha + 127) / 255;
+
+            let out_rgb = RGB8::new(r as u8, g as u8, b as u8);
+
+            // PixelOrder に従って物理フォーマットに変換して書き戻す
+            let out_u32 = T::to_u32(out_rgb);
+            unsafe {
+                ptr::write_unaligned(dst_ptr, out_u32);
             }
-            fb[di + 3] = 0;
         }
     }
+
+    // const ALPHA_MIN: u8 = u8::MIN;
+    // const ALPHA_MAX: u8 = u8::MAX;
+
+    // for row in 0..height {
+    //     let src_row = src_y + row;
+    //     let dest_row = y + row;
+
+    //     let src_row_offset = src_row * src_bmp.stride() + src_x;
+    //     let dest_row_offset = dest_row * ctx.stride() + x * ctx.bytes_per_pixel();
+
+    //     for col in 0..width {
+    //         let alpha = src_bmp.raw_buffer()[src_row_offset + col];
+
+    //         if alpha <= ALPHA_MIN {
+    //             continue;
+    //         }
+
+    //         let inverted = !alpha;
+    //         let dest_pixel_offset = dest_row_offset + col * ctx.bytes_per_pixel();
+    //         let dest_ptr =
+    //             unsafe { ctx.raw_buffer_mut().as_mut_ptr().add(dest_pixel_offset) as *mut u32 };
+
+    //         // let dest_u32 = unsafe { ptr::read_unaligned(dest_ptr) };
+    //         let dest_u32 = unsafe { *dest_ptr };
+    //         let dest_rgb = T::from_u32(dest_u32);
+
+    //         let r = (color.r * alpha + dest_rgb.r * inverted + (ALPHA_MAX >> 1)) / ALPHA_MAX;
+    //         let g = (color.g * alpha + dest_rgb.g * inverted + (ALPHA_MAX >> 1)) / ALPHA_MAX;
+    //         let b = (color.b * alpha + dest_rgb.b * inverted + (ALPHA_MAX >> 1)) / ALPHA_MAX;
+    //         let out = T::to_u32(RGB8::new(r, g, b));
+    //         unsafe {
+    //             *dest_ptr = out;
+    //         }
+    //     }
+    // }
 }
 
 /// 1..=16 のセル番号を 4x4 グリッドで (src_x,src_y,src_w,src_h) に変換
