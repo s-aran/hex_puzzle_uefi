@@ -572,7 +572,10 @@ impl<'a> Bmp8<'a> {
 
 #[inline]
 fn calc_alpha(color: i32, dest: i32, alpha: i32) -> u8 {
-    ((color * alpha + dest * (255 - alpha) + 127) / 255) as u8
+    const HALF: i32 = 1 << (u8::BITS - 1);
+    let v = color * alpha + dest * (u8::MAX as i32 - alpha);
+    let s = v + HALF;
+    ((s + (s >> u8::BITS)) >> u8::BITS) as u8
 }
 
 #[inline]
@@ -597,7 +600,7 @@ fn bitblt_bmp8_with_alpha<Ctx: GraphicCtx<T>, T: PixelOrder>(
         for col in 0..width {
             let alpha = src_top_down_bmp.raw_buffer()[src_y_offset + col];
             if alpha == 0 {
-                continue;   // 出力そのまま
+                continue; // 出力そのまま
             }
 
             let dest_bytes_offset = dest_y_offset + col * ctx.bytes_per_pixel();
@@ -613,7 +616,7 @@ fn bitblt_bmp8_with_alpha<Ctx: GraphicCtx<T>, T: PixelOrder>(
                 let b = calc_alpha(color.b as i32, dest_rgb.b as i32, alpha as i32);
                 T::to_u32(RGB8::new(r, g, b))
             } else {
-                T::to_u32(color)    // 入力そのまま
+                T::to_u32(color) // 入力そのまま
             };
             unsafe {
                 ptr::write_unaligned(dest_ptr, out);
