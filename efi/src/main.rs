@@ -10,6 +10,7 @@ use uefi::boot;
 use uefi::boot::ScopedProtocol;
 use uefi::prelude::*;
 use uefi::proto::console::gop::{GraphicsOutput, ModeInfo, PixelFormat};
+use uefi::proto::console::text::{Key, ScanCode};
 use uefi::proto::rng::Rng;
 
 const BORDER_WIDTH: usize = 36;
@@ -53,7 +54,7 @@ impl Randomize for UefiRandom {
         let mut buf = [0u8; 65_536];
         scoped_rng
             .get_rng(None, &mut buf)
-            .expect("RNG get_rng() failed");
+            .expect("get_rng() failed");
         Ok(Self { buf, index: 0 })
     }
 
@@ -402,13 +403,54 @@ where
     }
 }
 
-struct RenderStuff<'a, T: PixelOrder> {
+struct GameSession<'a, T: PixelOrder> {
     game: UefiGame,
     tile_ctx_array: [TileCtx<T>; puzzle_core::TILES],
     gop_ctx: GopCtx<'a, T>,
 }
 
-fn render<T: PixelOrder>(stuff: &mut RenderStuff<T>) {
+fn game_loop<T: PixelOrder>(stuff: &mut GameSession<T>) {
+    render::<T>(stuff);
+
+    system::with_stdin(|input| {
+        loop {
+            let mut events = [input.wait_for_key_event().unwrap()];
+            boot::wait_for_event(&mut events).discard_errdata().unwrap();
+
+            if let Ok(Some(key)) = input.read_key() {
+                match key {
+                    // Key::Printable(char) => match char {
+                    //     Char16::from(' ') => {
+                    //         stuff.game.shuffle();
+                    //         render::<T>(stuff);
+                    //     }
+                    //     _ => {}
+                    // },
+                    Key::Special(scan) => match scan {
+                        ScanCode::LEFT => {
+                            stuff.game.board_mut().to_left();
+                        }
+                        ScanCode::RIGHT => {
+                            stuff.game.board_mut().to_right();
+                        }
+                        ScanCode::UP => {
+                            stuff.game.board_mut().to_up();
+                        }
+                        ScanCode::DOWN => {
+                            stuff.game.board_mut().to_down();
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+
+            render::<T>(stuff);
+        }
+    });
+}
+
+fn render<T: PixelOrder>(stuff: &mut GameSession<T>) {
     const TOTAL_TILE_WIDTH: usize = puzzle_core::BOARD_WIDTH * TILE_WIDTH;
     const TOTAL_TILE_HEIGHT: usize = puzzle_core::BOARD_HEIGHT * TILE_HEIGHT;
 
@@ -438,12 +480,16 @@ fn render<T: PixelOrder>(stuff: &mut RenderStuff<T>) {
     for row in 0..puzzle_core::BOARD_HEIGHT {
         for col in 0..puzzle_core::BOARD_WIDTH {
             let index = row * puzzle_core::BOARD_WIDTH + col;
-            let tile_ctx = &stuff.tile_ctx_array[index];
+            if let Some(tile_index) = stuff.game.board().get_tile_by_index(index) {
+                let tile_ctx = &stuff.tile_ctx_array[tile_index.value()];
 
-            let tile_x = tile_offset_x + col * TILE_WIDTH;
-            let tile_y = tile_offset_y + row * TILE_HEIGHT;
+                let tile_x = tile_offset_x + col * TILE_WIDTH;
+                let tile_y = tile_offset_y + row * TILE_HEIGHT;
 
-            ctx.bitblt(tile_x, tile_y, TILE_WIDTH, TILE_HEIGHT, tile_ctx, 0, 0);
+                ctx.bitblt(tile_x, tile_y, TILE_WIDTH, TILE_HEIGHT, tile_ctx, 0, 0);
+            } else {
+                //
+            }
         }
     }
 }
@@ -473,7 +519,7 @@ fn init_tiles<T: PixelOrder>(bmp: &Bmp8) -> [TileCtx<T>; puzzle_core::TILES] {
 
 #[entry]
 fn main() -> Status {
-    let _ = uefi::helpers::init();
+    uefi::helpers::init().expect("initialize failed");
 
     let handle = match boot::get_handle_for_protocol::<GraphicsOutput>() {
         Ok(h) => h,
@@ -497,21 +543,21 @@ fn main() -> Status {
     match info.pixel_format() {
         PixelFormat::Rgb => {
             type P = RgbOrder;
-            let mut a = RenderStuff {
+            let mut session = GameSession {
                 game,
                 tile_ctx_array: init_tiles::<P>(&bmp),
                 gop_ctx: GopCtx::new_from_gop(&mut gop),
             };
-            render::<P>(&mut a);
+            game_loop(&mut session);
         }
         PixelFormat::Bgr => {
             type P = BgrOrder;
-            let mut a = RenderStuff {
+            let mut session = GameSession {
                 game,
                 tile_ctx_array: init_tiles::<P>(&bmp),
                 gop_ctx: GopCtx::new_from_gop(&mut gop),
             };
-            render::<P>(&mut a);
+            game_loop(&mut session);
         }
         _ => panic!("Unsupported pixel format"),
     }
@@ -522,8 +568,8 @@ fn main() -> Status {
 struct Bmp8<'a> {
     width: usize,
     height: usize,
-    row_bytes: usize, // 4バイト境界パディング込み
-    data: &'a [u8],   // 画素インデックス
+    row_bytes: usize,
+    data: &'a [u8], // 画素インデックス
 }
 
 impl<'a> Bmp8<'a> {
@@ -555,9 +601,9 @@ impl<'a> Bmp8<'a> {
         const BITMAP_FILE_HEADER_BF_OFF_BITS: usize = 2 + 4 + 2 + 2; // 10
 
         let pixel_offset = Self::read_u32(data, BITMAP_FILE_HEADER_BF_OFF_BITS) as usize;
-        let width = Self::read_i32(data, 18);
-        let height = Self::read_i32(data, 22);
-        let row_bytes = (width + 3) & !3; // 1B/px を 4B 境界に
+        let width= Self::read_i32(data, BITMAP_FILE_HEADER_BF_OFF_BITS + 8);
+        let height = Self::read_i32(data, BITMAP_FILE_HEADER_BF_OFF_BITS + 8 + 4);
+        let row_bytes = (width + 3) & !0x03; 
         let need = pixel_offset.checked_add(row_bytes.checked_mul(height)? as usize)?;
 
         Some(Bmp8 {
