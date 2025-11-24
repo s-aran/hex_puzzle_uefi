@@ -3,11 +3,11 @@
 
 use core::marker::PhantomData;
 use core::{mem, panic, ptr, slice};
-use puzzle_core::{Game, Randomize, checked_add_in_range};
+use puzzle_core::{
+    BOARD_HEIGHT, BOARD_WIDTH, Game, Randomize, SHUFFLE_COUNT, TILES, checked_add_in_range,
+};
 use rgb::RGB8;
 use rgb::alt::BGR8;
-use uefi::boot;
-use uefi::boot::ScopedProtocol;
 use uefi::prelude::*;
 use uefi::proto::console::gop::{GraphicsOutput, ModeInfo, PixelFormat};
 use uefi::proto::console::text::{Key, ScanCode};
@@ -28,11 +28,10 @@ type UefiGame = Game<UefiRandom>;
 // ピースに表示する文字の画像 (8bpp, グレースケール, 先頭は右下ビット)
 static DIGITS_BMP8: &[u8] = include_bytes!("../../assets/pieces.bmp");
 // static mut TILE_BUFFER: [u8; TILE_BUFFER_SIZE ] = [0; TILE_BUFFER_SIZE ];
-static mut BOARD_BUFFER: [[u8; TILE_BUFFER_SIZE]; puzzle_core::TILES] =
-    [[0; TILE_BUFFER_SIZE]; puzzle_core::TILES];
+static mut TILE_BUFFER: [[u8; TILE_BUFFER_SIZE]; TILES] = [[0; TILE_BUFFER_SIZE]; TILES];
 
 struct UefiRandom {
-    buf: [u8; 65_536],
+    buf: [u8; SHUFFLE_COUNT - 1], // 1ずらして New Game 時に参照先を変える
     index: usize,
 }
 
@@ -50,7 +49,7 @@ impl Randomize for UefiRandom {
             Err(e) => return Err(e),
         };
 
-        let mut buf = [0u8; 65_536]; // これだけあれば十分だよね？
+        let mut buf = [0u8; SHUFFLE_COUNT - 1];
         scoped_rng.get_rng(None, &mut buf)?; // かなり遅いので初期化時に一度だけ呼んで乱数テーブルを作る
         Ok(Self { buf, index: 0 })
     }
@@ -161,12 +160,12 @@ fn calc_alpha(color: i32, dest: i32, alpha: i32) -> u8 {
 }
 
 fn get_glyph_by_index(bmp: &Bmp8, index: usize) -> (usize, usize, usize, usize) {
-    let cell_width = bmp.width() / puzzle_core::BOARD_WIDTH;
-    let cell_height = bmp.height() / puzzle_core::BOARD_HEIGHT;
+    let cell_width = bmp.width() / BOARD_WIDTH;
+    let cell_height = bmp.height() / BOARD_HEIGHT;
 
     let i = index - 1;
-    let cx = i % puzzle_core::BOARD_WIDTH;
-    let cy = i / puzzle_core::BOARD_WIDTH;
+    let cx = i % BOARD_WIDTH;
+    let cy = i / BOARD_WIDTH;
 
     (cx * cell_width, cy * cell_height, cell_width, cell_height)
 }
@@ -264,20 +263,20 @@ trait GraphicCtx<T: PixelOrder> {
         y: usize,
         width: usize,
         height: usize,
-        src_top_down_bmp: &Bmp8,
+        src_bottom_up_bmp: &Bmp8,
         src_x: usize,
         src_y: usize,
         color: RGB8,
     ) {
         for row in 0..height {
-            let src_row = src_top_down_bmp.height() - 1 - (src_y + row);
+            let src_row = src_bottom_up_bmp.height() - 1 - (src_y + row);
             let dest_row = y + row;
 
-            let src_y_offset = src_row * src_top_down_bmp.row_bytes() + src_x;
-            let dest_y_offset = (dest_row * self.width() + x) * self.bytes_per_pixel();
+            let src_y_offset = src_row * src_bottom_up_bmp.row_bytes() + src_x;
+            let dest_y_offset = (dest_row * self.stride() + x) * self.bytes_per_pixel();
 
             for col in 0..width {
-                let alpha = src_top_down_bmp.raw_buffer()[src_y_offset + col];
+                let alpha = src_bottom_up_bmp.raw_buffer()[src_y_offset + col];
                 if alpha == 0 {
                     continue; // 出力そのまま
                 }
@@ -306,18 +305,17 @@ trait GraphicCtx<T: PixelOrder> {
     }
 }
 
-pub(crate) struct GopCtx<'a, T: PixelOrder> {
+pub(crate) struct GopCtx<T: PixelOrder> {
     fb: &'static mut [u8],
-    _pixel_order_marker: PhantomData<T>, // T を保持し続ける
     info: CtxInfo,
-    gop: &'a mut ScopedProtocol<GraphicsOutput>,
+    _pixel_order_marker: PhantomData<T>, // T を保持し続ける
 }
 
-impl<'a, T> GopCtx<'a, T>
+impl<T> GopCtx<T>
 where
     T: PixelOrder,
 {
-    pub fn new_from_gop(gop: &'a mut ScopedProtocol<GraphicsOutput>) -> Self {
+    pub fn new_from_gop(gop: &mut boot::ScopedProtocol<GraphicsOutput>) -> Self {
         let info = gop.current_mode_info();
         let fb = unsafe {
             slice::from_raw_parts_mut(gop.frame_buffer().as_mut_ptr(), gop.frame_buffer().size())
@@ -325,18 +323,13 @@ where
 
         Self {
             fb,
-            _pixel_order_marker: PhantomData,
             info: CtxInfo::new_from_gop(&info),
-            gop,
+            _pixel_order_marker: PhantomData,
         }
-    }
-
-    pub fn gop_mut(&mut self) -> &mut ScopedProtocol<GraphicsOutput> {
-        &mut self.gop
     }
 }
 
-impl<'a, T> GraphicCtx<T> for GopCtx<'a, T>
+impl<T> GraphicCtx<T> for GopCtx<T>
 where
     T: PixelOrder,
 {
@@ -370,7 +363,7 @@ where
 {
     pub fn new_for_index(index: usize) -> Self {
         Self {
-            buffer: unsafe { core::ptr::addr_of_mut!(BOARD_BUFFER[index]) as *mut u8 },
+            buffer: unsafe { core::ptr::addr_of_mut!(TILE_BUFFER[index]) as *mut u8 },
             info: CtxInfo::new(TILE_WIDTH, TILE_HEIGHT, TILE_WIDTH),
             _pixel_order_marker: PhantomData,
         }
@@ -398,10 +391,10 @@ where
     }
 }
 
-struct GameSession<'a, T: PixelOrder> {
+struct GameSession<T: PixelOrder> {
     game: UefiGame,
-    tile_ctx_array: [TileCtx<T>; puzzle_core::TILES],
-    gop_ctx: GopCtx<'a, T>,
+    gop_ctx: GopCtx<T>,
+    tile_ctx_array: [TileCtx<T>; TILES],
 }
 
 fn game_loop<T: PixelOrder>(stuff: &mut GameSession<T>) {
@@ -416,29 +409,21 @@ fn game_loop<T: PixelOrder>(stuff: &mut GameSession<T>) {
 
             if let Ok(Some(key)) = input.read_key() {
                 match key {
-                    // Key::Printable(char) => match char {
-                    //     Char16::from(' ') => {
-                    //         stuff.game.shuffle();
-                    //         render::<T>(stuff);
-                    //     }
-                    //     _ => {}
-                    // },
-                    Key::Special(scan) => match scan {
-                        ScanCode::LEFT if allow_move => {
-                            stuff.game.board_mut().to_left();
-                        }
-                        ScanCode::RIGHT if allow_move => {
-                            stuff.game.board_mut().to_right();
-                        }
-                        ScanCode::UP if allow_move => {
-                            stuff.game.board_mut().to_up();
-                        }
-                        ScanCode::DOWN if allow_move => {
-                            stuff.game.board_mut().to_down();
-                        }
-                        _ => {}
+                    Key::Printable(char) => match char.into() {
+                        'k' | 'w' if allow_move => stuff.game.move_up(),
+                        'j' | 's' if allow_move => stuff.game.move_down(),
+                        'h' | 'a' if allow_move => stuff.game.move_left(),
+                        'l' | 'd' if allow_move => stuff.game.move_right(),
+                        'n' => stuff.game.new_game(), // r だと誤爆しそうなので
+                        _ => continue,                // 再描画させない
                     },
-                    _ => {}
+                    Key::Special(scan) => match scan {
+                        ScanCode::UP if allow_move => stuff.game.move_up(),
+                        ScanCode::DOWN if allow_move => stuff.game.move_down(),
+                        ScanCode::LEFT if allow_move => stuff.game.move_left(),
+                        ScanCode::RIGHT if allow_move => stuff.game.move_right(),
+                        _ => continue, // 再描画させない
+                    },
                 }
             }
 
@@ -448,10 +433,10 @@ fn game_loop<T: PixelOrder>(stuff: &mut GameSession<T>) {
 }
 
 fn render<T: PixelOrder>(stuff: &mut GameSession<T>) {
-    const TOTAL_TILE_WIDTH: usize = puzzle_core::BOARD_WIDTH * TILE_WIDTH;
-    const TOTAL_TILE_HEIGHT: usize = puzzle_core::BOARD_HEIGHT * TILE_HEIGHT;
+    const TOTAL_TILE_WIDTH: usize = BOARD_WIDTH * TILE_WIDTH;
+    const TOTAL_TILE_HEIGHT: usize = BOARD_HEIGHT * TILE_HEIGHT;
 
-    let mut ctx = GopCtx::<T>::new_from_gop(stuff.gop_ctx.gop_mut());
+    let ctx = &mut stuff.gop_ctx;
     ctx.clear(RGB8::new(42, 53, 53));
 
     let half_view_width = ctx.width() / 2;
@@ -473,9 +458,9 @@ fn render<T: PixelOrder>(stuff: &mut GameSession<T>) {
     // タイル
     let tile_offset_x = half_view_width - TOTAL_TILE_WIDTH / 2;
     let tile_offset_y = half_view_height - TOTAL_TILE_HEIGHT / 2;
-    for row in 0..puzzle_core::BOARD_HEIGHT {
-        for col in 0..puzzle_core::BOARD_WIDTH {
-            let index = row * puzzle_core::BOARD_WIDTH + col;
+    for row in 0..BOARD_HEIGHT {
+        for col in 0..BOARD_WIDTH {
+            let index = row * BOARD_WIDTH + col;
             let tile_x = tile_offset_x + col * TILE_WIDTH;
             let tile_y = tile_offset_y + row * TILE_HEIGHT;
 
@@ -483,17 +468,17 @@ fn render<T: PixelOrder>(stuff: &mut GameSession<T>) {
                 let tile_ctx = &stuff.tile_ctx_array[tile_index.value()];
                 ctx.bitblt(tile_x, tile_y, TILE_WIDTH, TILE_HEIGHT, tile_ctx, 0, 0);
             } else if stuff.game.is_solved() {
-                let tile_ctx = &stuff.tile_ctx_array[15];
+                let tile_ctx = &stuff.tile_ctx_array[TILES - 15];
                 ctx.bitblt(tile_x, tile_y, TILE_WIDTH, TILE_HEIGHT, tile_ctx, 0, 0);
             }
         }
     }
 }
 
-fn init_tiles<T: PixelOrder>(bmp: &Bmp8) -> [TileCtx<T>; puzzle_core::TILES] {
-    let mut array = [const { None }; puzzle_core::TILES];
+fn init_tiles<T: PixelOrder>(bmp: &Bmp8) -> [TileCtx<T>; TILES] {
+    let mut array = [const { None }; TILES];
 
-    for i in 0..puzzle_core::TILES {
+    for i in 0..TILES {
         let mut ctx = TileCtx::<T>::new_for_index(i);
         let (sx, sy, sw_cell, sh_cell) = get_glyph_by_index(bmp, i + 1);
         ctx.clear(RGB8::new(162, 204, 204));
@@ -541,8 +526,8 @@ fn main() -> Status {
             type P = RgbOrder;
             let mut session = GameSession {
                 game,
-                tile_ctx_array: init_tiles::<P>(&bmp),
                 gop_ctx: GopCtx::new_from_gop(&mut gop),
+                tile_ctx_array: init_tiles::<P>(&bmp),
             };
             game_loop(&mut session);
         }
@@ -550,8 +535,8 @@ fn main() -> Status {
             type P = BgrOrder;
             let mut session = GameSession {
                 game,
-                tile_ctx_array: init_tiles::<P>(&bmp),
                 gop_ctx: GopCtx::new_from_gop(&mut gop),
+                tile_ctx_array: init_tiles::<P>(&bmp),
             };
             game_loop(&mut session);
         }

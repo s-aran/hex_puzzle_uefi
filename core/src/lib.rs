@@ -1,5 +1,7 @@
 #![no_std]
 
+pub const SHUFFLE_COUNT: usize = 65_536; // シャッフル回数。キリの良い回数
+
 pub trait Randomize {
     type Error;
 
@@ -91,7 +93,7 @@ impl Board {
 
         let none_pos = self.get_none_pos();
 
-        let added_width = match checked_add_in_range(none_pos.x, dx, MAX_WIDTH) {
+        let added_width: usize = match checked_add_in_range(none_pos.x, dx, MAX_WIDTH) {
             Some(v) => v,
             None => return false,
         };
@@ -124,20 +126,16 @@ impl Board {
     }
 }
 
-pub struct Game<T>
-where
-    T: Randomize,
-{
+pub struct Game<R: Randomize> {
     board: Board,
-    random: T,
+    random: R,
     last_direction_index: usize,
 }
 
-impl<T> Game<T>
+impl<R> Game<R>
 where
-    T: Randomize,
+    R: Randomize,
 {
-    const SHUFFLE_COUNT: u32 = 65_536; // シャッフル回数。キリの良い回数
     const DIRECTIONS: [fn(&mut Board) -> bool; 4] = [
         Board::to_up,
         Board::to_down,
@@ -146,10 +144,10 @@ where
     ];
     const INITIAL_LAST_DIRECTION_INDEX: usize = 1; // 最終入力が to_down だったことにする
 
-    pub fn new() -> Result<Self, T::Error> {
+    pub fn new() -> Result<Self, R::Error> {
         Ok(Self {
             board: Board::new(),
-            random: T::new()?,
+            random: R::new()?,
             last_direction_index: Self::INITIAL_LAST_DIRECTION_INDEX,
         })
     }
@@ -170,6 +168,22 @@ where
     pub fn new_game(&mut self) {
         self.reset();
         self.shuffle();
+    }
+
+    pub fn move_up(&mut self) {
+        self.board.to_up();
+    }
+
+    pub fn move_down(&mut self) {
+        self.board.to_down();
+    }
+
+    pub fn move_left(&mut self) {
+        self.board.to_left();
+    }
+
+    pub fn move_right(&mut self) {
+        self.board.to_right();
     }
 
     fn get_reverse_direction_index(direction_index: usize) -> usize {
@@ -197,7 +211,7 @@ where
     }
 
     pub fn shuffle(&mut self) {
-        for _ in 0..Self::SHUFFLE_COUNT {
+        for _ in 0..SHUFFLE_COUNT {
             let direction = self.get_direction();
             if Self::DIRECTIONS[direction](&mut self.board) {
                 self.last_direction_index = direction;

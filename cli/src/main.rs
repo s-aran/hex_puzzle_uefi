@@ -76,21 +76,11 @@ fn key_event(key: KeyEvent, game: &mut TuiGame) {
     let allow_move = !game.is_solved();
 
     match key.code {
-        KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('w') if allow_move => {
-            game.board_mut().to_up();
-        }
-        KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('s') if allow_move => {
-            game.board_mut().to_down();
-        }
-        KeyCode::Left | KeyCode::Char('h') | KeyCode::Char('a') if allow_move => {
-            game.board_mut().to_left();
-        }
-        KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('d') if allow_move => {
-            game.board_mut().to_right();
-        }
-        KeyCode::Char('n') => {
-            game.new_game();
-        }
+        KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('w') if allow_move => game.move_up(),
+        KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('s') if allow_move => game.move_down(),
+        KeyCode::Left | KeyCode::Char('h') | KeyCode::Char('a') if allow_move => game.move_left(),
+        KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('d') if allow_move => game.move_right(),
+        KeyCode::Char('n') => game.new_game(), // r だと誤爆しそうなので
         _ => {}
     }
 }
