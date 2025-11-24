@@ -3,9 +3,7 @@
 
 use core::marker::PhantomData;
 use core::{mem, panic, ptr, slice};
-use puzzle_core::{
-    BOARD_HEIGHT, BOARD_WIDTH, Game, Randomize, SHUFFLE_COUNT, TILES, checked_add_in_range,
-};
+use puzzle_core::{BOARD_HEIGHT, BOARD_WIDTH, SHUFFLE_COUNT, TILES, checked_add_in_range};
 use rgb::RGB8;
 use rgb::alt::BGR8;
 use uefi::prelude::*;
@@ -23,7 +21,7 @@ const TILE_WIDTH: usize = GLYPH_WIDTH;
 const TILE_HEIGHT: usize = GLYPH_HEIGHT;
 const TILE_BUFFER_SIZE: usize = TILE_WIDTH * TILE_HEIGHT * BASE_BPP;
 
-type UefiGame = Game<UefiRandom>;
+type UefiGame = puzzle_core::Game<UefiRandom>;
 
 // ピースに表示する文字の画像 (8bpp, グレースケール, 先頭は右下ビット)
 static DIGITS_BMP8: &[u8] = include_bytes!("../../assets/pieces.bmp");
@@ -35,7 +33,7 @@ struct UefiRandom {
     index: usize,
 }
 
-impl Randomize for UefiRandom {
+impl puzzle_core::Randomize for UefiRandom {
     type Error = uefi::Error;
 
     fn new() -> Result<Self, Self::Error> {
@@ -468,7 +466,7 @@ fn render<T: PixelOrder>(stuff: &mut GameSession<T>) {
                 let tile_ctx = &stuff.tile_ctx_array[tile_index.value()];
                 ctx.bitblt(tile_x, tile_y, TILE_WIDTH, TILE_HEIGHT, tile_ctx, 0, 0);
             } else if stuff.game.is_solved() {
-                let tile_ctx = &stuff.tile_ctx_array[TILES - 15];
+                let tile_ctx = &stuff.tile_ctx_array[TILES - 1];
                 ctx.bitblt(tile_x, tile_y, TILE_WIDTH, TILE_HEIGHT, tile_ctx, 0, 0);
             }
         }
