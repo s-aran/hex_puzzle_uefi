@@ -27,8 +27,7 @@ impl Randomize for PuzzleRandom {
     }
 }
 
-// 長いので型エイリアスを用意
-type TuiGame = Game<PuzzleRandom>;
+type TuiGame = Game<PuzzleRandom>; // 長いので型エイリアスを用意
 
 fn main() -> anyhow::Result<()> {
     let mut game = TuiGame::new().unwrap();
