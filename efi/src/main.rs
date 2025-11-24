@@ -106,7 +106,7 @@ impl PixelOrder for BgrOrder {
 }
 
 #[derive(Copy, Clone)]
-pub(crate) struct Brush {
+struct Brush {
     color: RGB8,
 }
 
@@ -150,11 +150,11 @@ impl CtxInfo {
     }
 }
 
-fn calc_alpha(color: i32, dest: i32, alpha: i32) -> u8 {
-    const HALF: i32 = 1 << (u8::BITS - 1);
-    let v = color * alpha + dest * (u8::MAX as i32 - alpha);
-    let s = v + HALF;
-    ((s + (s >> u8::BITS)) >> u8::BITS) as u8
+fn calc_alpha(color: u8, dest: u8, alpha: u8) -> u8 {
+    const HALF: u8 = 1 << (u8::BITS - 1); // 四捨五入用。Q0.8
+    let c = (color as i32) * (alpha as i32) + (dest as i32) * (u8::MAX as i32 - (alpha as i32)); // アルファ合成の計算本体。Q9.8
+    let r = c + HALF as i32; // 四捨五入用の 0.5 を加算。Q9.8
+    ((r + (r >> u8::BITS)) >> u8::BITS) as u8 // (color * alpha + dest * (255 - alpha)) / 255 相当。Q8.0
 }
 
 fn get_glyph_by_index(bmp: &Bmp8, index: usize) -> (usize, usize, usize, usize) {
@@ -206,7 +206,7 @@ trait GraphicCtx<T: PixelOrder> {
     }
 
     fn clear(&mut self, color: RGB8) {
-        let (_, pixels, _) = unsafe { self.raw_buffer_mut().align_to_mut::<u32>() }; // &[u8] -> &[u32]。UEFI前提なので u32 固定
+        let (_, pixels, _) = unsafe { self.raw_buffer_mut().align_to_mut::<u32>() }; // やはり UEFI 前提なので u32 固定
         pixels.fill(T::to_u32(color)); // memset() / FillMemory() 相当
     }
 
@@ -288,13 +288,14 @@ trait GraphicCtx<T: PixelOrder> {
                     let dest_u32 = unsafe { ptr::read_unaligned(dest_ptr) };
                     let dest_rgb = T::from_u32(dest_u32);
 
-                    let r = calc_alpha(color.r as i32, dest_rgb.r as i32, alpha as i32);
-                    let g = calc_alpha(color.g as i32, dest_rgb.g as i32, alpha as i32);
-                    let b = calc_alpha(color.b as i32, dest_rgb.b as i32, alpha as i32);
+                    let r = calc_alpha(color.r, dest_rgb.r, alpha);
+                    let g = calc_alpha(color.g, dest_rgb.g, alpha);
+                    let b = calc_alpha(color.b, dest_rgb.b, alpha);
                     T::to_u32(RGB8::new(r, g, b))
                 } else {
                     T::to_u32(color) // 入力そのまま
                 };
+
                 unsafe {
                     ptr::write_unaligned(dest_ptr, out);
                 }
@@ -303,8 +304,8 @@ trait GraphicCtx<T: PixelOrder> {
     }
 }
 
-pub(crate) struct GopCtx<T: PixelOrder> {
-    fb: &'static mut [u8],
+struct GopCtx<T: PixelOrder> {
+    frame_buffer: &'static mut [u8],
     info: CtxInfo,
     _pixel_order_marker: PhantomData<T>, // T を保持し続ける
 }
@@ -315,12 +316,11 @@ where
 {
     pub fn new_from_gop(gop: &mut boot::ScopedProtocol<GraphicsOutput>) -> Self {
         let info = gop.current_mode_info();
-        let fb = unsafe {
-            slice::from_raw_parts_mut(gop.frame_buffer().as_mut_ptr(), gop.frame_buffer().size())
-        };
+        let ptr = gop.frame_buffer().as_mut_ptr();
+        let frame_buffer = unsafe { slice::from_raw_parts_mut(ptr, gop.frame_buffer().size()) };
 
         Self {
-            fb,
+            frame_buffer,
             info: CtxInfo::new_from_gop(&info),
             _pixel_order_marker: PhantomData,
         }
@@ -340,16 +340,16 @@ where
     }
 
     fn raw_buffer(&self) -> &[u8] {
-        &self.fb
+        &self.frame_buffer
     }
 
     fn raw_buffer_mut(&mut self) -> &mut [u8] {
-        &mut self.fb
+        &mut self.frame_buffer
     }
 }
 
 #[derive(Copy, Clone)]
-pub(crate) struct TileCtx<T: PixelOrder> {
+struct TileCtx<T: PixelOrder> {
     buffer: *mut u8,
     info: CtxInfo,
     _pixel_order_marker: PhantomData<T>, // T を保持し続ける
@@ -395,46 +395,46 @@ struct GameSession<T: PixelOrder> {
     tile_ctx_array: [TileCtx<T>; TILES],
 }
 
-fn game_loop<T: PixelOrder>(stuff: &mut GameSession<T>) {
-    render::<T>(stuff);
+fn game_loop<T: PixelOrder>(session: &mut GameSession<T>) {
+    render::<T>(session);
 
     system::with_stdin(|input| {
         loop {
             let mut events = [input.wait_for_key_event().unwrap()];
             boot::wait_for_event(&mut events).discard_errdata().unwrap();
 
-            let allow_move = !stuff.game.is_solved();
+            let allow_move = !session.game.is_solved();
 
             if let Ok(Some(key)) = input.read_key() {
                 match key {
                     Key::Printable(char) => match char.into() {
-                        'k' | 'w' if allow_move => stuff.game.move_up(),
-                        'j' | 's' if allow_move => stuff.game.move_down(),
-                        'h' | 'a' if allow_move => stuff.game.move_left(),
-                        'l' | 'd' if allow_move => stuff.game.move_right(),
-                        'n' => stuff.game.new_game(), // r だと誤爆しそうなので
-                        _ => continue,                // 再描画させない
+                        'k' | 'w' if allow_move => session.game.move_up(),
+                        'j' | 's' if allow_move => session.game.move_down(),
+                        'h' | 'a' if allow_move => session.game.move_left(),
+                        'l' | 'd' if allow_move => session.game.move_right(),
+                        'n' => session.game.new_game(), // r だと誤爆しそうなので
+                        _ => continue,
                     },
                     Key::Special(scan) => match scan {
-                        ScanCode::UP if allow_move => stuff.game.move_up(),
-                        ScanCode::DOWN if allow_move => stuff.game.move_down(),
-                        ScanCode::LEFT if allow_move => stuff.game.move_left(),
-                        ScanCode::RIGHT if allow_move => stuff.game.move_right(),
-                        _ => continue, // 再描画させない
+                        ScanCode::UP if allow_move => session.game.move_up(),
+                        ScanCode::DOWN if allow_move => session.game.move_down(),
+                        ScanCode::LEFT if allow_move => session.game.move_left(),
+                        ScanCode::RIGHT if allow_move => session.game.move_right(),
+                        _ => continue,
                     },
                 }
             }
 
-            render::<T>(stuff);
+            render::<T>(session);
         }
     });
 }
 
-fn render<T: PixelOrder>(stuff: &mut GameSession<T>) {
+fn render<T: PixelOrder>(session: &mut GameSession<T>) {
     const TOTAL_TILE_WIDTH: usize = BOARD_WIDTH * TILE_WIDTH;
     const TOTAL_TILE_HEIGHT: usize = BOARD_HEIGHT * TILE_HEIGHT;
 
-    let ctx = &mut stuff.gop_ctx;
+    let ctx = &mut session.gop_ctx;
     ctx.clear(RGB8::new(42, 53, 53));
 
     let half_view_width = ctx.width() / 2;
@@ -453,7 +453,7 @@ fn render<T: PixelOrder>(stuff: &mut GameSession<T>) {
         TOTAL_TILE_HEIGHT + BORDER_HEIGHT * 2,
     );
 
-    // タイル
+    // スライドさせるやつ
     let tile_offset_x = half_view_width - TOTAL_TILE_WIDTH / 2;
     let tile_offset_y = half_view_height - TOTAL_TILE_HEIGHT / 2;
     for row in 0..BOARD_HEIGHT {
@@ -462,11 +462,11 @@ fn render<T: PixelOrder>(stuff: &mut GameSession<T>) {
             let tile_x = tile_offset_x + col * TILE_WIDTH;
             let tile_y = tile_offset_y + row * TILE_HEIGHT;
 
-            if let Some(tile_index) = stuff.game.board().get_tile_by_index(index) {
-                let tile_ctx = &stuff.tile_ctx_array[tile_index.value()];
+            if let Some(tile_index) = session.game.board().get_tile_by_index(index) {
+                let tile_ctx = &session.tile_ctx_array[tile_index.value()];
                 ctx.bitblt(tile_x, tile_y, TILE_WIDTH, TILE_HEIGHT, tile_ctx, 0, 0);
-            } else if stuff.game.is_solved() {
-                let tile_ctx = &stuff.tile_ctx_array[TILES - 1];
+            } else if session.game.is_solved() {
+                let tile_ctx = &session.tile_ctx_array[TILES - 1];
                 ctx.bitblt(tile_x, tile_y, TILE_WIDTH, TILE_HEIGHT, tile_ctx, 0, 0);
             }
         }
