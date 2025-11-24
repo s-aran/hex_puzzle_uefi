@@ -22,15 +22,14 @@ const GLYPH_HEIGHT: usize = 128;
 const TILE_WIDTH: usize = GLYPH_WIDTH;
 const TILE_HEIGHT: usize = GLYPH_HEIGHT;
 const TILE_BUFFER_SIZE: usize = TILE_WIDTH * TILE_HEIGHT * BASE_BPP;
-const BOARD_BUFFER_SIZE: usize = TILE_BUFFER_SIZE * (puzzle_core::TILES);
 
 type UefiGame = Game<UefiRandom>;
 
-// ピースに表示する文字の画像 (8bppグレースケール)
+// ピースに表示する文字の画像 (8bpp, グレースケール, 先頭は右下ビット)
 static DIGITS_BMP8: &[u8] = include_bytes!("../../assets/pieces.bmp");
 // static mut TILE_BUFFER: [u8; TILE_BUFFER_SIZE ] = [0; TILE_BUFFER_SIZE ];
-static mut BOARD_BUFFER: [[u8; BOARD_BUFFER_SIZE]; puzzle_core::TILES] =
-    [[0; BOARD_BUFFER_SIZE]; puzzle_core::TILES];
+static mut BOARD_BUFFER: [[u8; TILE_BUFFER_SIZE]; puzzle_core::TILES] =
+    [[0; TILE_BUFFER_SIZE]; puzzle_core::TILES];
 
 struct UefiRandom {
     buf: [u8; 65_536],
@@ -51,10 +50,8 @@ impl Randomize for UefiRandom {
             Err(e) => return Err(e),
         };
 
-        let mut buf = [0u8; 65_536];
-        scoped_rng
-            .get_rng(None, &mut buf)
-            .expect("get_rng() failed");
+        let mut buf = [0u8; 65_536]; // これだけあれば十分だよね？
+        scoped_rng.get_rng(None, &mut buf)?; // かなり遅いので初期化時に一度だけ呼んで乱数テーブルを作る
         Ok(Self { buf, index: 0 })
     }
 
@@ -113,15 +110,15 @@ impl PixelOrder for BgrOrder {
 
 #[derive(Copy, Clone)]
 pub(crate) struct Brush {
-    color: Option<RGB8>,
+    color: RGB8,
 }
 
 impl Brush {
     pub fn new(color: RGB8) -> Self {
-        Self { color: Some(color) }
+        Self { color }
     }
 
-    pub fn get_color(&self) -> Option<RGB8> {
+    pub fn get_color(&self) -> RGB8 {
         self.color
     }
 }
@@ -198,7 +195,7 @@ trait GraphicCtx<T: PixelOrder> {
     fn raw_buffer_mut(&mut self) -> &mut [u8];
 
     fn calc_pixel_index(&self, x: usize, y: usize) -> usize {
-        y * self.width() + x
+        y * self.stride() + x
     }
     fn calc_bytes_index(&self, x: usize, y: usize) -> usize {
         self.calc_pixel_index(x, y) * self.bytes_per_pixel()
@@ -212,7 +209,7 @@ trait GraphicCtx<T: PixelOrder> {
     }
 
     fn clear(&mut self, color: RGB8) {
-        let (_, pixels, _) = unsafe { self.raw_buffer_mut().align_to_mut::<u32>() }; // &[u8] -> &[u32]
+        let (_, pixels, _) = unsafe { self.raw_buffer_mut().align_to_mut::<u32>() }; // &[u8] -> &[u32]。UEFI前提なので u32 固定
         pixels.fill(T::to_u32(color)); // memset() / FillMemory() 相当
     }
 
@@ -232,12 +229,10 @@ trait GraphicCtx<T: PixelOrder> {
     }
 
     fn draw_rectangle(&mut self, x: usize, y: usize, width: usize, height: usize) {
-        let brush = self.current_brush();
-        if let Some(brush_color) = brush.get_color() {
-            for j in y..(y + height) {
-                for i in x..(x + width) {
-                    self.set_pixel(i, j, brush_color);
-                }
+        let brush_color = self.current_brush().get_color();
+        for j in y..(y + height) {
+            for i in x..(x + width) {
+                self.set_pixel(i, j, brush_color);
             }
         }
     }
@@ -417,6 +412,8 @@ fn game_loop<T: PixelOrder>(stuff: &mut GameSession<T>) {
             let mut events = [input.wait_for_key_event().unwrap()];
             boot::wait_for_event(&mut events).discard_errdata().unwrap();
 
+            let allow_move = !stuff.game.is_solved();
+
             if let Ok(Some(key)) = input.read_key() {
                 match key {
                     // Key::Printable(char) => match char {
@@ -427,16 +424,16 @@ fn game_loop<T: PixelOrder>(stuff: &mut GameSession<T>) {
                     //     _ => {}
                     // },
                     Key::Special(scan) => match scan {
-                        ScanCode::LEFT => {
+                        ScanCode::LEFT if allow_move => {
                             stuff.game.board_mut().to_left();
                         }
-                        ScanCode::RIGHT => {
+                        ScanCode::RIGHT if allow_move => {
                             stuff.game.board_mut().to_right();
                         }
-                        ScanCode::UP => {
+                        ScanCode::UP if allow_move => {
                             stuff.game.board_mut().to_up();
                         }
-                        ScanCode::DOWN => {
+                        ScanCode::DOWN if allow_move => {
                             stuff.game.board_mut().to_down();
                         }
                         _ => {}
@@ -455,18 +452,17 @@ fn render<T: PixelOrder>(stuff: &mut GameSession<T>) {
     const TOTAL_TILE_HEIGHT: usize = puzzle_core::BOARD_HEIGHT * TILE_HEIGHT;
 
     let mut ctx = GopCtx::<T>::new_from_gop(stuff.gop_ctx.gop_mut());
-
     ctx.clear(RGB8::new(42, 53, 53));
-
-    let brush = Brush::new(RGB8::new(82, 102, 102));
-    let _ = ctx.select_brush(brush);
 
     let half_view_width = ctx.width() / 2;
     let half_view_height = ctx.height() / 2;
 
+    let brush = Brush::new(RGB8::new(82, 102, 102));
+    let _ = ctx.select_brush(brush);
+
+    // 外枠
     let board_offset_x = half_view_width - (TOTAL_TILE_WIDTH + BORDER_WIDTH * 2) / 2;
     let board_offset_y = half_view_height - (TOTAL_TILE_HEIGHT + BORDER_HEIGHT * 2) / 2;
-
     ctx.draw_rectangle(
         board_offset_x,
         board_offset_y,
@@ -474,21 +470,21 @@ fn render<T: PixelOrder>(stuff: &mut GameSession<T>) {
         TOTAL_TILE_HEIGHT + BORDER_HEIGHT * 2,
     );
 
+    // タイル
     let tile_offset_x = half_view_width - TOTAL_TILE_WIDTH / 2;
     let tile_offset_y = half_view_height - TOTAL_TILE_HEIGHT / 2;
-
     for row in 0..puzzle_core::BOARD_HEIGHT {
         for col in 0..puzzle_core::BOARD_WIDTH {
             let index = row * puzzle_core::BOARD_WIDTH + col;
+            let tile_x = tile_offset_x + col * TILE_WIDTH;
+            let tile_y = tile_offset_y + row * TILE_HEIGHT;
+
             if let Some(tile_index) = stuff.game.board().get_tile_by_index(index) {
                 let tile_ctx = &stuff.tile_ctx_array[tile_index.value()];
-
-                let tile_x = tile_offset_x + col * TILE_WIDTH;
-                let tile_y = tile_offset_y + row * TILE_HEIGHT;
-
                 ctx.bitblt(tile_x, tile_y, TILE_WIDTH, TILE_HEIGHT, tile_ctx, 0, 0);
-            } else {
-                //
+            } else if stuff.game.is_solved() {
+                let tile_ctx = &stuff.tile_ctx_array[15];
+                ctx.bitblt(tile_x, tile_y, TILE_WIDTH, TILE_HEIGHT, tile_ctx, 0, 0);
             }
         }
     }
@@ -569,7 +565,7 @@ struct Bmp8<'a> {
     width: usize,
     height: usize,
     row_bytes: usize,
-    data: &'a [u8], // 画素インデックス
+    data: &'a [u8],
 }
 
 impl<'a> Bmp8<'a> {
@@ -592,23 +588,20 @@ impl<'a> Bmp8<'a> {
     fn read_u32(b: &[u8], o: usize) -> u32 {
         u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
     }
-    fn read_i32(b: &[u8], o: usize) -> i32 {
-        i32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
-    }
 
     pub fn parse_bmp8(data: &'a [u8]) -> Option<Self> {
         // "BM" (Windows形式) を前提とする。詳細は BITMAPFILEHEADER 構造体を参照
         const BITMAP_FILE_HEADER_BF_OFF_BITS: usize = 2 + 4 + 2 + 2; // 10
 
         let pixel_offset = Self::read_u32(data, BITMAP_FILE_HEADER_BF_OFF_BITS) as usize;
-        let width= Self::read_i32(data, BITMAP_FILE_HEADER_BF_OFF_BITS + 8);
-        let height = Self::read_i32(data, BITMAP_FILE_HEADER_BF_OFF_BITS + 8 + 4);
-        let row_bytes = (width + 3) & !0x03; 
+        let width = Self::read_u32(data, BITMAP_FILE_HEADER_BF_OFF_BITS + 8);
+        let height = Self::read_u32(data, BITMAP_FILE_HEADER_BF_OFF_BITS + 8 + 4);
+        let row_bytes = (width + 3) & !0x03;
         let need = pixel_offset.checked_add(row_bytes.checked_mul(height)? as usize)?;
 
         Some(Bmp8 {
-            width: width.unsigned_abs() as usize,
-            height: height.unsigned_abs() as usize,
+            width: width as usize,
+            height: height as usize,
             row_bytes: row_bytes as usize,
             data: &data[pixel_offset..need],
         })
