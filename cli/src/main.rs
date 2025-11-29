@@ -150,8 +150,7 @@ fn render(f: &mut Frame, game: &TuiGame) {
             .split(*row);
 
         for (c, cell_rect) in column_chunks.iter().enumerate() {
-            let index = r * (COLUMNS as usize) + c;
-            if let Some(val) = board.get_tile_by_index(index) {
+            if let Some(val) = board.get_tile_by_pos(c,r) {
                 // 枠線 (Block) を描く
                 let block = Block::default().borders(Borders::ALL);
                 // Block の内側にラベルを「水平センター & 垂直中央の1行」に描く
