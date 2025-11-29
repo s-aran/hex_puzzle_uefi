@@ -3,12 +3,12 @@
 
 use core::marker::PhantomData;
 use core::{mem, panic, ptr, slice};
-use puzzle_core::{BOARD_HEIGHT, BOARD_WIDTH, SHUFFLE_COUNT, TILES, checked_add_in_range};
+use puzzle_core::{BOARD_HEIGHT, BOARD_WIDTH, SHUFFLE_STEPS, TILES, checked_add_in_range};
 use rgb::RGB8;
 use rgb::alt::BGR8;
 use uefi::prelude::*;
 use uefi::proto::console::gop::{GraphicsOutput, ModeInfo, PixelFormat};
-use uefi::proto::console::text::{Key, ScanCode};
+use uefi::proto::console::text::{Input, Key, ScanCode};
 use uefi::proto::rng::Rng;
 
 const BORDER_WIDTH: usize = 36;
@@ -29,7 +29,7 @@ static DIGITS_BMP8: &[u8] = include_bytes!("../../assets/tiles.bmp");
 static mut TILE_BUFFER: [[u8; TILE_BUFFER_SIZE]; TILES] = [[0; TILE_BUFFER_SIZE]; TILES];
 
 struct UefiRandom {
-    buf: [u8; SHUFFLE_COUNT - 1], // 1ずらして New Game 時に参照先を変える
+    buffer: [u8; SHUFFLE_STEPS - 1], // 1ずらして New Game 時に参照先を変える
     index: usize,
 }
 
@@ -47,14 +47,14 @@ impl puzzle_core::Randomize for UefiRandom {
             Err(e) => return Err(e),
         };
 
-        let mut buf = [0u8; SHUFFLE_COUNT - 1];
-        scoped_rng.get_rng(None, &mut buf)?; // かなり遅いので初期化時に一度だけ呼んで乱数テーブルを作る
-        Ok(Self { buf, index: 0 })
+        let mut buffer = [0u8; SHUFFLE_STEPS - 1];
+        scoped_rng.get_rng(None, &mut buffer)?; // かなり遅いので初期化時に一度だけ呼んで乱数テーブルを作る
+        Ok(Self { buffer, index: 0 })
     }
 
     fn generate(&mut self) -> u8 {
-        let value = self.buf[self.index];
-        self.index = match checked_add_in_range(self.index, 1, (self.buf.len() - 1) as isize) {
+        let value = self.buffer[self.index];
+        self.index = match checked_add_in_range(self.index, 1, (self.buffer.len() - 1) as isize) {
             Some(v) => v,
             None => 0,
         };
@@ -105,7 +105,6 @@ impl PixelOrder for BgrOrder {
     }
 }
 
-#[derive(Copy, Clone)]
 struct Brush {
     color: RGB8,
 }
@@ -115,7 +114,7 @@ impl Brush {
         Self { color }
     }
 
-    pub fn get_color(&self) -> RGB8 {
+    pub fn color(&self) -> RGB8 {
         self.color
     }
 }
@@ -126,12 +125,10 @@ impl Default for Brush {
     }
 }
 
-#[derive(Copy, Clone)]
 struct CtxInfo {
     pub width: usize,
     pub height: usize,
     pub stride: usize,
-
     pub current_brush: Brush,
 }
 
@@ -185,7 +182,7 @@ trait GraphicCtx<T: PixelOrder> {
     }
 
     fn stride(&self) -> usize {
-        self.info().stride
+        self.info().stride // ピクセル単位
     }
 
     fn raw_buffer(&self) -> &[u8];
@@ -226,7 +223,7 @@ trait GraphicCtx<T: PixelOrder> {
     }
 
     fn draw_rectangle(&mut self, x: usize, y: usize, width: usize, height: usize) {
-        let brush_color = self.current_brush().get_color();
+        let brush_color = self.current_brush().color();
         for j in y..(y + height) {
             for i in x..(x + width) {
                 self.set_pixel(i, j, brush_color);
@@ -348,7 +345,6 @@ where
     }
 }
 
-#[derive(Copy, Clone)]
 struct TileCtx<T: PixelOrder> {
     buffer: *mut u8,
     info: CtxInfo,
@@ -396,43 +392,45 @@ struct GameSession<T: PixelOrder> {
 }
 
 fn game_loop<T: PixelOrder>(session: &mut GameSession<T>) {
-    render::<T>(session);
-
     system::with_stdin(|input| {
         loop {
+            render::<T>(session);
+
             let mut events = [input.wait_for_key_event().unwrap()];
             boot::wait_for_event(&mut events).discard_errdata().unwrap();
 
-            let allow_move = !session.game.is_solved();
-
-            if let Ok(Some(key)) = input.read_key() {
-                match key {
-                    Key::Printable(char) => match char.into() {
-                        'k' | 'w' if allow_move => session.game.move_up(),
-                        'j' | 's' if allow_move => session.game.move_down(),
-                        'h' | 'a' if allow_move => session.game.move_left(),
-                        'l' | 'd' if allow_move => session.game.move_right(),
-                        'n' => session.game.new_game(), // r だと誤爆しそうなので
-                        _ => continue,
-                    },
-                    Key::Special(scan) => match scan {
-                        ScanCode::UP if allow_move => session.game.move_up(),
-                        ScanCode::DOWN if allow_move => session.game.move_down(),
-                        ScanCode::LEFT if allow_move => session.game.move_left(),
-                        ScanCode::RIGHT if allow_move => session.game.move_right(),
-                        _ => continue,
-                    },
-                }
-            }
-
-            render::<T>(session);
+            handle_key_event::<T>(input, session);
         }
     });
 }
 
+fn handle_key_event<T: PixelOrder>(input: &mut Input, session: &mut GameSession<T>) {
+    let can_move = !session.game.is_solved();
+
+    if let Ok(Some(key)) = input.read_key() {
+        match key {
+            Key::Printable(char) => match char.into() {
+                'k' | 'w' if can_move => session.game.move_up(),
+                'j' | 's' if can_move => session.game.move_down(),
+                'h' | 'a' if can_move => session.game.move_left(),
+                'l' | 'd' if can_move => session.game.move_right(),
+                'n' => session.game.new_game(), // r だと誤爆しそうなので
+                _ => {}
+            },
+            Key::Special(scan) => match scan {
+                ScanCode::UP if can_move => session.game.move_up(),
+                ScanCode::DOWN if can_move => session.game.move_down(),
+                ScanCode::LEFT if can_move => session.game.move_left(),
+                ScanCode::RIGHT if can_move => session.game.move_right(),
+                _ => {}
+            },
+        }
+    }
+}
+
 fn render<T: PixelOrder>(session: &mut GameSession<T>) {
-    const TOTAL_TILE_WIDTH: usize = BOARD_WIDTH * TILE_WIDTH;
-    const TOTAL_TILE_HEIGHT: usize = BOARD_HEIGHT * TILE_HEIGHT;
+    const BOARD_PIXEL_WIDTH: usize = BOARD_WIDTH * TILE_WIDTH;
+    const BOARD_PIXEL_HEIGHT: usize = BOARD_HEIGHT * TILE_HEIGHT;
 
     let ctx = &mut session.gop_ctx;
     ctx.clear(RGB8::new(42, 53, 53));
@@ -444,25 +442,24 @@ fn render<T: PixelOrder>(session: &mut GameSession<T>) {
     let _ = ctx.select_brush(brush);
 
     // 外枠
-    let board_offset_x = half_view_width - (TOTAL_TILE_WIDTH + BORDER_WIDTH * 2) / 2;
-    let board_offset_y = half_view_height - (TOTAL_TILE_HEIGHT + BORDER_HEIGHT * 2) / 2;
+    let board_offset_x = half_view_width - (BOARD_PIXEL_WIDTH + BORDER_WIDTH * 2) / 2;
+    let board_offset_y = half_view_height - (BOARD_PIXEL_HEIGHT + BORDER_HEIGHT * 2) / 2;
     ctx.draw_rectangle(
         board_offset_x,
         board_offset_y,
-        TOTAL_TILE_WIDTH + BORDER_WIDTH * 2,
-        TOTAL_TILE_HEIGHT + BORDER_HEIGHT * 2,
+        BOARD_PIXEL_WIDTH + BORDER_WIDTH * 2,
+        BOARD_PIXEL_HEIGHT + BORDER_HEIGHT * 2,
     );
 
     // スライドさせるやつ
-    let tile_offset_x = half_view_width - TOTAL_TILE_WIDTH / 2;
-    let tile_offset_y = half_view_height - TOTAL_TILE_HEIGHT / 2;
-    for row in 0..BOARD_HEIGHT {
-        for col in 0..BOARD_WIDTH {
-            let index = row * BOARD_WIDTH + col;
-            let tile_x = tile_offset_x + col * TILE_WIDTH;
-            let tile_y = tile_offset_y + row * TILE_HEIGHT;
+    let tile_offset_x = half_view_width - BOARD_PIXEL_WIDTH / 2;
+    let tile_offset_y = half_view_height - BOARD_PIXEL_HEIGHT / 2;
+    for r in 0..BOARD_HEIGHT {
+        for c in 0..BOARD_WIDTH {
+            let tile_x = tile_offset_x + c * TILE_WIDTH;
+            let tile_y = tile_offset_y + r * TILE_HEIGHT;
 
-            if let Some(tile_index) = session.game.board().get_tile_by_index(index) {
+            if let Some(tile_index) = session.game.board().get_tile_by_pos(c, r) {
                 let tile_ctx = &session.tile_ctx_array[tile_index.value()];
                 ctx.bitblt(tile_x, tile_y, TILE_WIDTH, TILE_HEIGHT, tile_ctx, 0, 0);
             } else if session.game.is_solved() {

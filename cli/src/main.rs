@@ -7,7 +7,6 @@ use ratatui::{
     prelude::*,
     widgets::{Block, BorderType, Borders, Paragraph},
 };
-use std::io::{self, stdout};
 
 use puzzle_core::{BOARD_HEIGHT, BOARD_WIDTH, Game, Randomize};
 
@@ -35,17 +34,16 @@ fn main() -> anyhow::Result<()> {
 
     // 端末セットアップ
     terminal::enable_raw_mode()?;
-    let mut out = stdout();
+    let mut out = std::io::stdout();
     execute!(out, terminal::EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(out);
     let mut term = Terminal::new(backend)?;
 
-    // ゲームループ
-    let result = game_loop(&mut term, &mut game);
+    let result = game_loop(&mut term, &mut game); // ゲームループ
 
     // 後始末
     terminal::disable_raw_mode()?;
-    execute!(io::stdout(), terminal::LeaveAlternateScreen)?;
+    execute!(std::io::stdout(), terminal::LeaveAlternateScreen)?;
 
     result
 }
@@ -57,12 +55,11 @@ fn game_loop(
     loop {
         term.draw(|f| render(f, game))?;
 
-        // Esc または Enter で終了
         if event::poll(std::time::Duration::from_millis(50))? {
             if let Event::Key(k) = event::read()? {
                 match k.code {
                     KeyCode::Esc | KeyCode::Enter => break,
-                    _ => key_event(k, game),
+                    _ => handle_key_event(k, game),
                 }
             }
         }
@@ -71,47 +68,43 @@ fn game_loop(
     Ok(())
 }
 
-fn key_event(key: KeyEvent, game: &mut TuiGame) {
-    let allow_move = !game.is_solved();
+fn handle_key_event(key: KeyEvent, game: &mut TuiGame) {
+    let can_move = !game.is_solved();
 
     match key.code {
-        KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('w') if allow_move => game.move_up(),
-        KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('s') if allow_move => game.move_down(),
-        KeyCode::Left | KeyCode::Char('h') | KeyCode::Char('a') if allow_move => game.move_left(),
-        KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('d') if allow_move => game.move_right(),
+        KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('w') if can_move => game.move_up(),
+        KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('s') if can_move => game.move_down(),
+        KeyCode::Left | KeyCode::Char('h') | KeyCode::Char('a') if can_move => game.move_left(),
+        KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('d') if can_move => game.move_right(),
         KeyCode::Char('n') => game.new_game(), // r だと誤爆しそうなので
         _ => {}
     }
 }
 
-fn render(f: &mut Frame, game: &TuiGame) {
-    // ratatui は全体的に u16 で管理しているので u16 にキャストしておく
-    const COLUMNS: u16 = BOARD_WIDTH as u16;
-    const ROWS: u16 = BOARD_HEIGHT as u16;
-    const CELL_WIDTH: u16 = 9; // 1マスの幅(文字)
-    const CELL_HEIGHT: u16 = 5; // 1マスの高さ(文字)
+fn render(frame: &mut Frame, game: &TuiGame) {
+    // セルサイズ (文字数)
+    const CELL_WIDTH: u16 = 9;
+    const CELL_HEIGHT: u16 = 5;
 
-    const OUTER_PADDING_WIDTH: u16 = 4; // グリッドの外側余白(左右)
-    const OUTER_PADDING_HEIGHT: u16 = 2; // グリッドの外側余白(上下)
+    // パディング
+    const PADDING_WIDTH: u16 = 4;
+    const PADDING_HEIGHT: u16 = 2;
 
-    // グリッド全体のサイズ
-    let tile_width = COLUMNS * CELL_WIDTH;
-    let tile_height = ROWS * CELL_HEIGHT;
+    // グリッドサイズ
+    const GRID_WIDTH: u16 = (BOARD_WIDTH as u16) * CELL_WIDTH;
+    const GRID_HEIGHT: u16 = (BOARD_HEIGHT as u16) * CELL_HEIGHT;
+    const OUTER_GRID_WIDTH: u16 = GRID_WIDTH + PADDING_WIDTH * 2;
+    const OUTER_GRID_HEIGHT: u16 = GRID_HEIGHT + PADDING_HEIGHT * 2;
 
-    // 画面全体のサイズ
-    let area = f.area();
+    let area = frame.area(); // 画面全体のサイズ
 
-    let fx = area
-        .width
-        .saturating_sub(tile_width + OUTER_PADDING_WIDTH * 2);
-    let fy = area
-        .height
-        .saturating_sub(tile_height + OUTER_PADDING_HEIGHT * 2);
+    let offset_x = area.width.saturating_sub(OUTER_GRID_WIDTH);
+    let offset_y = area.height.saturating_sub(OUTER_GRID_HEIGHT);
     let outer_rect = Rect {
-        x: area.x + fx / 2,
-        y: area.y + fy / 2,
-        width: tile_width + OUTER_PADDING_WIDTH * 2,
-        height: tile_height + OUTER_PADDING_HEIGHT * 2,
+        x: area.x + offset_x / 2,
+        y: area.y + offset_y / 2,
+        width: OUTER_GRID_WIDTH,
+        height: OUTER_GRID_HEIGHT,
     };
 
     let mut outer = Block::default()
@@ -122,54 +115,48 @@ fn render(f: &mut Frame, game: &TuiGame) {
         outer = outer.title(" Solved!! ").title_alignment(Alignment::Center);
     }
 
-    f.render_widget(outer, outer_rect);
+    frame.render_widget(outer, outer_rect);
 
-    // 画面中央にグリッド用Rectを配置
-    let x = area.x + area.width.saturating_sub(tile_width) / 2;
-    let y = area.y + area.height.saturating_sub(tile_height) / 2;
+    // 画面中央に配置
     let grid = Rect {
-        x,
-        y,
-        width: tile_width,
-        height: tile_height,
+        x: area.x + area.width.saturating_sub(GRID_WIDTH) / 2,
+        y: area.y + area.height.saturating_sub(GRID_HEIGHT) / 2,
+        width: GRID_WIDTH,
+        height: GRID_HEIGHT,
     };
 
     // 行を固定長で分割
     let row_chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(CELL_HEIGHT); ROWS as usize])
+        .constraints([Constraint::Length(CELL_HEIGHT); BOARD_HEIGHT as usize])
         .split(grid);
-
-    let board = game.board();
 
     for (r, row) in row_chunks.iter().enumerate() {
         // 各行を固定長で4分割
         let column_chunks = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(CELL_WIDTH); COLUMNS as usize])
+            .constraints([Constraint::Length(CELL_WIDTH); BOARD_WIDTH as usize])
             .split(*row);
 
         for (c, cell_rect) in column_chunks.iter().enumerate() {
-            if let Some(val) = board.get_tile_by_pos(c,r) {
-                // 枠線 (Block) を描く
+            if let Some(tile) = game.board().get_tile_by_pos(c, r) {
                 let block = Block::default().borders(Borders::ALL);
-                // Block の内側にラベルを「水平センター & 垂直中央の1行」に描く
+                // block を描画させると所有権が移動する (ボローチェッカーが怒る) ので必要な情報を先に得ておく
                 let inner = block.inner(*cell_rect);
-                f.render_widget(block, *cell_rect);
 
-                // ラベル準備
-                let label = format!("{:X}", val.value() + 1);
+                // block を描画
+                frame.render_widget(block, *cell_rect);
+
+                // 中央揃えの行を作ってそこにラベルを描画
+                let label = format!("{:X}", tile.value() + 1);
                 let paragraph = Paragraph::new(label).alignment(Alignment::Center);
-
-                // 垂直中央の行 (高さ: 1) を作ってそこにラベルを描画
-                let center_y = inner.y + inner.height.saturating_sub(1) / 2;
                 let label_area = Rect {
                     x: inner.x,
-                    y: center_y,
+                    y: inner.y + inner.height.saturating_sub(1) / 2,
                     width: inner.width,
                     height: 1,
                 };
-                f.render_widget(paragraph, label_area);
+                frame.render_widget(paragraph, label_area);
             }
         }
     }

@@ -1,6 +1,6 @@
 #![no_std]
 
-pub const SHUFFLE_COUNT: usize = 65_536; // シャッフル回数。キリの良い回数
+pub const SHUFFLE_STEPS: usize = 65_536; // シャッフル回数。キリの良い回数
 
 pub trait Randomize {
     type Error;
@@ -11,7 +11,7 @@ pub trait Randomize {
     fn generate(&mut self) -> u8;
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone)]
 pub struct Tile {
     value: usize,
 }
@@ -30,12 +30,11 @@ pub const BOARD_WIDTH: usize = 4;
 pub const BOARD_HEIGHT: usize = 4;
 pub const TILES: usize = BOARD_WIDTH * BOARD_HEIGHT;
 
-pub fn checked_add_in_range(lhs: usize, rhs: i8, max: isize) -> Option<usize> {
+pub fn checked_add_in_range(lhs: usize, rhs: i8, upper_bound: isize) -> Option<usize> {
     let added = lhs as isize + rhs as isize;
-    (0 <= added && added <= max).then(|| added as usize)
+    (0 <= added && added <= upper_bound).then(|| added as usize)
 }
 
-#[derive(Debug)]
 pub struct Point {
     pub x: usize,
     pub y: usize,
@@ -79,7 +78,7 @@ impl Board {
         self.get_tile_by_index(index)
     }
 
-    fn get_none_pos(&self) -> Point {
+    fn get_empty_pos(&self) -> Point {
         Point::new_from_index(self.tiles.iter().position(|e| e.is_none()).unwrap())
     }
 
@@ -87,42 +86,42 @@ impl Board {
         self.tiles.swap(from, to);
     }
 
-    fn to(&mut self, dx: i8, dy: i8) -> bool {
+    fn move_empty(&mut self, dx: i8, dy: i8) -> bool {
         const MAX_WIDTH: isize = (BOARD_WIDTH - 1) as isize;
         const MAX_HEIGHT: isize = (BOARD_HEIGHT - 1) as isize;
 
-        let none_pos = self.get_none_pos();
+        let empty_pos = self.get_empty_pos();
 
-        let added_width: usize = match checked_add_in_range(none_pos.x, dx, MAX_WIDTH) {
+        let added_width: usize = match checked_add_in_range(empty_pos.x, dx, MAX_WIDTH) {
             Some(v) => v,
             None => return false,
         };
 
-        let added_height = match checked_add_in_range(none_pos.y, dy, MAX_HEIGHT) {
+        let added_height = match checked_add_in_range(empty_pos.y, dy, MAX_HEIGHT) {
             Some(v) => v,
             None => return false,
         };
 
         let to = added_height * BOARD_WIDTH + added_width;
-        self.swap_tile(none_pos.to_index(), to);
+        self.swap_tile(empty_pos.to_index(), to);
 
         true
     }
 
     pub fn to_up(&mut self) -> bool {
-        self.to(0, 1)
+        self.move_empty(0, 1) // タイルを上へ、アキマスを下へ
     }
 
     pub fn to_down(&mut self) -> bool {
-        self.to(0, -1)
+        self.move_empty(0, -1) // タイルを下へ、アキマスを上へ
     }
 
     pub fn to_left(&mut self) -> bool {
-        self.to(1, 0)
+        self.move_empty(1, 0) // タイルを左へ、アキマスを右へ
     }
 
     pub fn to_right(&mut self) -> bool {
-        self.to(-1, 0)
+        self.move_empty(-1, 0) // タイルを右へ、アキマスを左へ
     }
 }
 
@@ -200,7 +199,7 @@ where
                 return direction_index;
             }
 
-            // 逆方向でもたまには許可する。上位 3bit がすべて 0 なら許可
+            // 逆方向でもたまには許可する。乱数の 3～5bit 目がすべて 0 なら許可
             if ((rand >> 3) & 0x07) == 0 {
                 return direction_index;
             }
@@ -211,7 +210,7 @@ where
     }
 
     pub fn shuffle(&mut self) {
-        for _ in 0..SHUFFLE_COUNT {
+        for _ in 0..SHUFFLE_STEPS {
             let direction = self.get_direction();
             if Self::DIRECTIONS[direction](&mut self.board) {
                 self.last_direction_index = direction;
@@ -221,7 +220,7 @@ where
 
     pub fn is_solved(&self) -> bool {
         // 最後 (右下) がアキマスでなければ未解決
-        if self.board.get_none_pos().to_index() != (TILES - 1) {
+        if self.board.get_empty_pos().to_index() != (TILES - 1) {
             return false;
         }
 
@@ -284,7 +283,7 @@ mod tests {
     fn test_move() {
         let mut manager = Board::new();
 
-        let actual = manager.get_none_pos();
+        let actual = manager.get_empty_pos();
         assert_eq!(BOARD_WIDTH * BOARD_HEIGHT - 1, actual.to_index());
         assert_eq!(BOARD_WIDTH - 1, actual.x);
         assert_eq!(BOARD_HEIGHT - 1, actual.y);
@@ -294,7 +293,7 @@ mod tests {
             assert!(manager.to_right());
 
             // none pos
-            let actual = manager.get_none_pos();
+            let actual = manager.get_empty_pos();
             assert_eq!(BOARD_WIDTH * BOARD_HEIGHT - 1 - 1, actual.to_index());
             assert_eq!(BOARD_WIDTH - 2, actual.x);
             assert_eq!(BOARD_HEIGHT - 1, actual.y);
@@ -312,7 +311,7 @@ mod tests {
             assert!(manager.to_down());
 
             // none pos
-            let actual = manager.get_none_pos();
+            let actual = manager.get_empty_pos();
 
             assert_eq!(BOARD_WIDTH * (BOARD_HEIGHT - 1) - 1 - 1, actual.to_index());
             assert_eq!(BOARD_WIDTH - 2, actual.x);
@@ -331,7 +330,7 @@ mod tests {
             assert!(manager.to_left());
 
             // none pos
-            let actual = manager.get_none_pos();
+            let actual = manager.get_empty_pos();
             assert_eq!(BOARD_WIDTH * (BOARD_HEIGHT - 1) - 1, actual.to_index());
             assert_eq!(BOARD_WIDTH - 1, actual.x);
             assert_eq!(BOARD_HEIGHT - 2, actual.y);
@@ -349,7 +348,7 @@ mod tests {
             assert!(manager.to_up());
 
             // none pos
-            let actual = manager.get_none_pos();
+            let actual = manager.get_empty_pos();
             assert_eq!(BOARD_WIDTH * BOARD_HEIGHT - 1, actual.to_index());
             assert_eq!(BOARD_WIDTH - 1, actual.x);
             assert_eq!(BOARD_HEIGHT - 1, actual.y);
