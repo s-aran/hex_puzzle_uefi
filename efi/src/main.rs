@@ -157,9 +157,8 @@ fn get_glyph_by_index(bmp: &Bmp8, index: usize) -> (usize, usize, usize, usize) 
     let cell_width = bmp.width() / BOARD_WIDTH;
     let cell_height = bmp.height() / BOARD_HEIGHT;
 
-    let i = index - 1;
-    let cx = i % BOARD_WIDTH;
-    let cy = i / BOARD_WIDTH;
+    let cx = index % BOARD_WIDTH;
+    let cy = index / BOARD_WIDTH;
 
     (cx * cell_width, cy * cell_height, cell_width, cell_height)
 }
@@ -475,7 +474,7 @@ fn init_tiles<T: PixelOrder>(bmp: &Bmp8) -> [TileCtx<T>; TILES] {
 
     for i in 0..TILES {
         let mut ctx = TileCtx::<T>::new_for_index(i);
-        let (sx, sy, sw_cell, sh_cell) = get_glyph_by_index(bmp, i + 1);
+        let (sx, sy, sw_cell, sh_cell) = get_glyph_by_index(bmp, i);
         ctx.clear(RGB8::new(162, 204, 204));
         ctx.bitblt_bmp8_with_alpha(
             0,
