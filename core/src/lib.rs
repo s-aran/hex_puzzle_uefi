@@ -199,8 +199,8 @@ where
                 return direction_index;
             }
 
-            // 逆方向でもたまには許可する。乱数の 3～5bit 目がすべて 0 なら許可
-            if ((rand >> 3) & 0x07) == 0 {
+            // 逆方向でもたまには許可する。乱数の bit2～4 がすべて 0 なら許可
+            if ((rand >> 2) & 0x07) == 0 {
                 return direction_index;
             }
 
