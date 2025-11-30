@@ -147,9 +147,9 @@ impl CtxInfo {
 }
 
 fn calc_alpha(color: u8, dest: u8, alpha: u8) -> u8 {
-    const HALF: u8 = 1 << (u8::BITS - 1); // 四捨五入用。Q0.8
+    const HALF: i32 = 1 << (u8::BITS - 1); // 四捨五入の0.5。Q0.8
     let c = (color as i32) * (alpha as i32) + (dest as i32) * (u8::MAX as i32 - (alpha as i32)); // アルファ合成の計算本体。Q9.8
-    let r = c + HALF as i32; // 四捨五入用の 0.5 を加算。Q9.8
+    let r = c + HALF; // 四捨五入用の 0.5 を加算。Q9.8
     ((r + (r >> u8::BITS)) >> u8::BITS) as u8 // (color * alpha + dest * (255 - alpha)) / 255 相当。Q8.0
 }
 
@@ -408,7 +408,7 @@ fn handle_key_event<T: PixelOrder>(input: &mut Input, session: &mut GameSession<
 
     if let Ok(Some(key)) = input.read_key() {
         match key {
-            Key::Printable(char) => match char.into() {
+            Key::Printable(c) => match c.into() {
                 'k' | 'w' if can_move => session.game.move_up(),
                 'j' | 's' if can_move => session.game.move_down(),
                 'h' | 'a' if can_move => session.game.move_left(),
