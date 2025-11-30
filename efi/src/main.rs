@@ -25,7 +25,6 @@ type UefiGame = puzzle_core::Game<UefiRandom>; // 長いので型エイリアス
 
 // タイルに表示する文字の画像 (8bpp, グレースケール, 先頭は右下ビット)
 static DIGITS_BMP8: &[u8] = include_bytes!("../../assets/tiles.bmp");
-// static mut TILE_BUFFER: [u8; TILE_BUFFER_SIZE ] = [0; TILE_BUFFER_SIZE ];
 static mut TILE_BUFFER: [[u8; TILE_BUFFER_SIZE]; TILES] = [[0; TILE_BUFFER_SIZE]; TILES];
 
 struct UefiRandom {
@@ -271,7 +270,7 @@ trait GraphicCtx<T: PixelOrder> {
             let dest_y_offset = (dest_row * self.stride() + x) * self.bytes_per_pixel();
 
             for col in 0..width {
-                let alpha = src_bottom_up_bmp.raw_buffer()[src_y_offset + col];
+                let alpha = src_bottom_up_bmp.alpha_from_palette(src_y_offset + col);
                 if alpha == 0 {
                     continue; // 出力そのまま
                 }
@@ -285,10 +284,11 @@ trait GraphicCtx<T: PixelOrder> {
                     let dest_u32 = unsafe { ptr::read_unaligned(dest_ptr) };
                     let dest_rgb = T::from_u32(dest_u32);
 
-                    let r = calc_alpha(color.r, dest_rgb.r, alpha);
-                    let g = calc_alpha(color.g, dest_rgb.g, alpha);
-                    let b = calc_alpha(color.b, dest_rgb.b, alpha);
-                    T::to_u32(RGB8::new(r, g, b))
+                    T::to_u32(RGB8::new(
+                        calc_alpha(color.r, dest_rgb.r, alpha),
+                        calc_alpha(color.g, dest_rgb.g, alpha),
+                        calc_alpha(color.b, dest_rgb.b, alpha),
+                    ))
                 } else {
                     T::to_u32(color) // 入力そのまま
                 };
@@ -512,9 +512,8 @@ fn main() -> Status {
     };
     game.shuffle();
 
-    let bmp = Bmp8::parse_bmp8(DIGITS_BMP8).expect("bmp8 parse failed");
-
     // 画面情報
+    let bmp = Bmp8::parse_bmp8(DIGITS_BMP8).expect("bmp8 parse failed");
     let info = gop.current_mode_info();
     match info.pixel_format() {
         PixelFormat::Rgb => {
@@ -545,6 +544,7 @@ struct Bmp8<'a> {
     width: usize,
     height: usize,
     row_bytes: usize,
+    palette: &'a [u8],
     data: &'a [u8],
 }
 
@@ -561,30 +561,34 @@ impl<'a> Bmp8<'a> {
         self.row_bytes
     }
 
-    pub fn raw_buffer(&self) -> &[u8] {
-        self.data
-    }
-
     fn read_u32(b: &[u8], o: usize) -> u32 {
         u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
     }
 
     pub fn parse_bmp8(data: &'a [u8]) -> Option<Self> {
         // "BM" (Windows形式) を前提とする。詳細は BITMAPFILEHEADER 構造体を参照
-        const BITMAP_FILE_HEADER_BF_OFF_BITS: usize = 2 + 4 + 2 + 2; // 10
+        const BF_OFF_BITS_OFFSET: usize = 2 + 4 + 2 + 2; // 10
 
-        let pixel_offset = Self::read_u32(data, BITMAP_FILE_HEADER_BF_OFF_BITS) as usize;
-        let width = Self::read_u32(data, BITMAP_FILE_HEADER_BF_OFF_BITS + 8);
-        let height = Self::read_u32(data, BITMAP_FILE_HEADER_BF_OFF_BITS + 8 + 4);
-        let row_bytes = (width + 3) & !0x03;
+        let pixel_offset = Self::read_u32(data, BF_OFF_BITS_OFFSET) as usize;
+        let dib_header_size = Self::read_u32(data, BF_OFF_BITS_OFFSET + 4) as usize;
+        let width = Self::read_u32(data, BF_OFF_BITS_OFFSET + 8);
+        let height = Self::read_u32(data, BF_OFF_BITS_OFFSET + 8 + 4);
+        let row_bytes = (width + 3) & !0x03; // 4byte アライメント
         let need = pixel_offset.checked_add(row_bytes.checked_mul(height)? as usize)?;
 
         Some(Bmp8 {
             width: width as usize,
             height: height as usize,
             row_bytes: row_bytes as usize,
+            palette: &data[(BF_OFF_BITS_OFFSET + 4 + dib_header_size)..pixel_offset],
             data: &data[pixel_offset..need],
         })
+    }
+
+    pub fn alpha_from_palette(&self, index: usize) -> u8 {
+        let palette_index = self.data[index] as usize * 4;
+        let m = core::cmp::max(self.palette[palette_index], self.palette[palette_index + 1]);
+        core::cmp::max(m, self.palette[palette_index + 2])
     }
 }
 
