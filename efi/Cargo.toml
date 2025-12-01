@@ -1,5 +1,5 @@
 [package]
-name = "hex-puzzle-efi"
+name = "slide-puzzle-uefi"
 version = "0.1.0"
 edition = "2024"
 

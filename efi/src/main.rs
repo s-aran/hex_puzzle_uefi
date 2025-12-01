@@ -23,7 +23,7 @@ const TILE_BUFFER_SIZE: usize = TILE_WIDTH * TILE_HEIGHT * BASE_BPP;
 
 type UefiGame = puzzle_core::Game<UefiRandom>; // 長いので型エイリアスを用意
 
-// タイルに表示する文字の画像 (8bpp, グレースケール, 先頭は右下ビット)
+// タイルに表示する文字の画像 (8bpp, グレースケール, ボトムアップ)
 static DIGITS_BMP8: &[u8] = include_bytes!("../../assets/tiles.bmp");
 static mut TILE_BUFFER: [[u8; TILE_BUFFER_SIZE]; TILES] = [[0; TILE_BUFFER_SIZE]; TILES];
 
